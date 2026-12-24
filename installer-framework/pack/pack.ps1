@@ -7,7 +7,8 @@
   且包里只含 windows-x64 payload：在 NTFS 上打包会丢掉 Linux JDK 的可执行位。需要包含 Linux 平台
   （例如 Windows 上的安装程序安装 Linux 集群）或打 Linux 安装包时，请在 Linux/macOS/WSL 上用 pack.sh。
 
-  标配（内置，不需要也不能配置）：payload 带 jdk/ 和 winsw/，必须有 jdk/bin/java.exe 和 winsw/WinSW-x64.exe；
+  标配（内置，不需要也不能配置）：payload 带 jdk/ 和 winsw/，资源目录里必须有
+  jdk\windows_amd64\bin\java.exe 和 winsw\windows_amd64\WinSW-x64.exe（附加目录同样是 <目录>\windows_amd64\...）；
   README 缺省用 pack.conf 旁边的 README.txt，HOOK 缺省用 pack.conf 旁边的 pack-hook.sh；
   安装包输出到仓库根目录的 dist/（本脚本所在的 installer-framework\pack 往上两级），-Out 可以另指。
 
@@ -129,19 +130,24 @@ function Get-FirstMatch([string]$pattern) {
 $Jar = Get-AbsPath $InstallerJar
 if (-not (Test-Path -LiteralPath $Jar -PathType Leaf)) { Die "找不到安装程序 jar：$Jar（请先 mvn package）" }
 $Res = Get-AbsPath $ResourceDir
-$ResPlat = Join-Path $Res $HostPlatform
+# 资源目录：<RESOURCE_DIR>\<目录>\windows_amd64\...，打进 payload 时去掉平台这一层
+$ResPlatform = 'windows_amd64'
+function Get-ResDir([string]$d) { return (Join-Path (Join-Path $Res $d) $ResPlatform) }
 # 缺少的一次列全；旁边有占位文件（<文件名>.placeholder）时指出来，里面写明要放什么、从哪里取
 $missing = @()
 foreach ($f in $RequiredWin) {
-    $path = Join-Path $ResPlat ($f -replace '/', '\')
+    $top, $rest = $f -split '/', 2
+    $path = Join-Path (Get-ResDir $top) ($rest -replace '/', '\')
     if (Test-Path -LiteralPath $path -PathType Leaf) { continue }
     $line = "  $path"
+    $old = Join-Path (Join-Path $Res $HostPlatform) $top
+    if (Test-Path -LiteralPath (Join-Path $old ($rest -replace '/', '\')) -PathType Leaf) { $line += "`n     文件还在旧的目录里，把 $old 下的内容移到 $(Get-ResDir $top)" }
     if (Test-Path -LiteralPath "$path.placeholder" -PathType Leaf) { $line += "`n     说明：$path.placeholder" }
     $missing += $line
 }
 foreach ($d in $PlatformDirsWin) {
     if (@('jdk', 'winsw') -contains $d) { continue }
-    $dir = Join-Path $ResPlat $d
+    $dir = Get-ResDir $d
     $real = $null
     if (Test-Path -LiteralPath $dir -PathType Container) {
         $real = Get-ChildItem -LiteralPath $dir -Recurse -Force | Where-Object { -not $_.PSIsContainer -and $_.Name -notlike '*.placeholder' } | Select-Object -First 1
@@ -184,6 +190,15 @@ try {
     New-Item -ItemType Directory -Path (Join-Path $Stage 'installer') -Force | Out-Null
     New-Item -ItemType Directory -Path (Join-Path $Stage 'payload') -Force | Out-Null
 
+    # 平台 payload 先摆成安装后的样子，产品的 hook 可以调整附加目录
+    $PayloadWork = Join-Path $Work 'payload'
+    $PlatWork = Join-Path $PayloadWork $HostPlatform
+    foreach ($d in $PlatformDirsWin) {
+        $dest = Join-Path $PlatWork $d
+        New-Item -ItemType Directory -Path $dest -Force | Out-Null
+        Get-ChildItem -LiteralPath (Get-ResDir $d) -Force | Copy-Item -Destination $dest -Recurse -Force
+    }
+
     if ($Hook) {
         $hookPath = Get-AbsPath $Hook
         if (-not (Test-Path -LiteralPath $hookPath -PathType Leaf)) { Die "找不到 hook：$hookPath" }
@@ -191,7 +206,7 @@ try {
         if (-not $bash) { Die "pack.conf 配置了 HOOK（bash 脚本），但这台机器上没有 bash；请安装 Git for Windows，或改用 pack.sh" }
         Info "执行产品校验 $Hook"
         $env:HOST = $HostPlatform; $env:TARGETS = $HostPlatform; $env:RESOURCE_DIR = $Res
-        $env:COMMON_DIR = $CommonDir; $env:STAGE = $Stage
+        $env:COMMON_DIR = $CommonDir; $env:STAGE = $Stage; $env:PAYLOAD_DIR = $PayloadWork; $env:PACK_LANG = 'zh'
         & $bash.Source $hookPath
         if ($LASTEXITCODE -ne 0) { Die "产品校验未通过（$Hook）" }
     }
@@ -206,7 +221,7 @@ try {
         }
     }
     $platTar = Join-Path $PayloadDir "$HostPlatform.tar.gz"
-    Invoke-Tar (@('-czf', $platTar, '--exclude=*.placeholder', '-C', $ResPlat) + $PlatformDirsWin)
+    Invoke-Tar (@('-czf', $platTar, '--exclude=*.placeholder', '-C', $PlatWork) + $PlatformDirsWin)
     Info "payload/$HostPlatform.tar.gz（$($PlatformDirsWin -join ' ')）"
 
     # ------------------------------------------------------------ 安装程序与脚本

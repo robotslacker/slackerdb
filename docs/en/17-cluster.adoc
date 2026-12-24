@@ -58,7 +58,7 @@ The split exists because moraine allows a single writer of the metadata, so Slac
 | **The metadata kinds DuckLake officially supports**, proven by wider use and more robust; services such as PostgreSQL bring mature high availability and backup of their own
 
 | Deployment and upgrades
-| Every node must run the same SlackerDB version and the same extension file; upgrade them together with a full stop. The installer does not support it yet
+| Every node must run the same SlackerDB version and the same extension file; upgrade them together with a full stop. Can be deployed and managed with the installer (its default), see <<dbinstall-chapter>>
 | Can be deployed and managed with the installer, see <<dbinstall-chapter>>. Several databases share one metadata service through `ducklake_metadata_schema`
 |===
 

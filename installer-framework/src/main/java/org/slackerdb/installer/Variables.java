@@ -19,6 +19,9 @@ public interface Variables {
 
     List<String> getList(String key);
 
+    /** 节点列表字段的值；{@link #getList} 对这种字段只返回主机名。 */
+    List<Node> getNodeList(String key);
+
     /** 以某前缀开头的所有变量（去掉前缀），如 {@code getMap("install.roles.")}。 */
     Map<String, Object> getMap(String prefix);
 

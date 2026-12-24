@@ -9,18 +9,18 @@ import org.slackerdb.installer.internal.response.DeploymentSpec;
 @FunctionalInterface
 public interface TargetConnector {
 
-    /** 本机部署时节点名固定为这个值。 */
+    /** 本机的节点名：节点列表里写它表示运行安装程序的这台机器，不走 SSH。 */
     String LOCAL = "local";
 
     Target connect(String node, DeploymentSpec deployment);
 
-    /** 默认实现：local 模式连本机，cluster 模式按 deployment.ssh 连 SSH。 */
+    /** 默认实现：{@link #LOCAL} 直接操作本机，其他节点按 {@link DeploymentSpec#sshOf} 连 SSH。 */
     static TargetConnector standard() {
         return (node, deployment) -> {
-            if (deployment.isLocal()) {
+            if (deployment.isLocal() || LOCAL.equals(node)) {
                 return new LocalTarget();
             }
-            var ssh = deployment.getSsh();
+            var ssh = deployment.sshOf(node);
             if (ssh == null) {
                 throw new TargetException(I18n.t("target.clusterNeedsSsh"));
             }

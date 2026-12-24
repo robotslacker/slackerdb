@@ -18,12 +18,12 @@ import java.util.UUID;
 /**
  * 共享存储与元数据库探针（检查项 {@code shared.probe}，设计第 10 节）：程序复制完成后，在每个节点上
  * <b>用安装好的 JDK + dbserver 里的 DuckDB + 离线扩展</b>执行 {@code probe/SharedProbe.java}：
- * 加载扩展 → 向共享存储写入并读回探针文件 → 连接 DuckLake 元数据库。走的就是 dbserver 的真实运行路径，
+ * 加载扩展 → 向共享存储写入并读回探针文件 → 连接 DuckLake 元数据库（按类型，见 SharedProbe.java）。走的就是 dbserver 的真实运行路径，
  * 所以安装器不需要 S3 SDK。失败时本节点回滚。
  */
 public class SharedProbeAction extends DbAction {
 
-    static final String PROBE_RESOURCE = "probe/SharedProbe.java";
+    public static final String PROBE_RESOURCE = "probe/SharedProbe.java";
 
     @Override
     public void init() {
@@ -65,7 +65,8 @@ public class SharedProbeAction extends DbAction {
                     .append(' ').append(cmdQuote(probe))
                     .append(' ').append(cmdQuote(l.extensionsDir()))
                     .append(' ').append(cmdQuote(shared.root()))
-                    .append(' ').append(cmdQuote(shared.metaUrl() == null ? "" : shared.metaUrl()))
+                    .append(' ').append(cmdQuote(shared.metaType().value()))
+                    .append(' ').append(cmdQuote(shared.probeLocation()))
                     .append(' ').append(cmdQuote(ctx.node()))
                     .append(' ').append(cmdQuote(UUID.randomUUID().toString()))
                     .append("\r\nexit /b %ERRORLEVEL%\r\n");
@@ -81,7 +82,7 @@ public class SharedProbeAction extends DbAction {
                 ctx.tryExec("chmod", "600", envFile);
                 List<String> cmd = new ArrayList<>(List.of("sh", "-c", "set -a; . \"$0\"; set +a; exec \"$@\"", envFile));
                 cmd.addAll(List.of(l.java(), "-cp", jar, probe, l.extensionsDir(), shared.root(),
-                        shared.metaUrl() == null ? "" : shared.metaUrl(), ctx.node(), UUID.randomUUID().toString()));
+                        shared.metaType().value(), shared.probeLocation(), ctx.node(), UUID.randomUUID().toString()));
                 out = ctx.tryExec(cmd.toArray(String[]::new));
             } finally {
                 ctx.delete(envFile);
@@ -91,10 +92,11 @@ public class SharedProbeAction extends DbAction {
         if (!out.ok() || !out.stdout().contains("PROBE_OK")) {
             throw new IllegalStateException(msg("action.probe.failed", ctx.node(), text));
         }
-        ctx.log(msg("action.probe.ok", shared.root(), shared.isS3() ? "S3" : msg("storage.fs")));
+        ctx.log(msg("action.probe.ok", shared.root(), shared.isS3() ? "S3" : msg("storage.fs"),
+                shared.metaType().value()));
     }
 
-    static String resource(String name) {
+    public static String resource(String name) {
         try (InputStream in = SharedProbeAction.class.getClassLoader().getResourceAsStream(name)) {
             if (in == null) {
                 throw new IllegalStateException(name + " not found on classpath");

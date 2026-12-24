@@ -2,6 +2,7 @@ package org.slackerdb.dbinstall.pages;
 
 import org.slackerdb.dbinstall.DbType;
 import org.slackerdb.dbinstall.Keys;
+import org.slackerdb.dbinstall.MetaType;
 import org.slackerdb.dbinstall.Operation;
 import org.slackerdb.dbinstall.model.Instance;
 import org.slackerdb.dbinstall.model.ParamDef;
@@ -29,8 +30,10 @@ public class DbServerPage extends FormPage {
         setMessage(msg("page.server.message"));
         addPortField(Keys.SERVER_PORT, msg("page.server.port")).defaultValue(4309);
         addPortField(Keys.SERVER_PORTX, msg("page.server.portX")).defaultValue(4310).help(msg("page.server.portX.help"));
+        addPortField(Keys.SERVER_REST_PORT, msg("page.server.restPort")).defaultValue(4311)
+                .help(msg("page.server.restPort.help")).visibleWhen(DbServerPage::usesRestPort);
         addDirectoryField(Keys.SERVER_DATADIR, msg("page.server.dataDir"))
-                .defaultValueFrom(() -> isWindows() ? "C:\\slackerdb-data" : "/var/lib/slackerdb")
+                .defaultValueFrom(() -> onWindows() ? "C:\\slackerdb-data" : "/var/lib/slackerdb")
                 .dataDirectory().help(msg("page.server.dataDir.help"))
                 .visibleWhen(v -> DatabasePage.op(v) == Operation.CREATE_DATABASE && type(v).isSingleNode());
         addTextField(Keys.SERVER_MEMORY, msg("page.server.memory")).optional().placeholder("60%")
@@ -65,8 +68,24 @@ public class DbServerPage extends FormPage {
         }
     }
 
+    /** 单节点类型的库所在的那个节点是 Windows（混合平台的集群里各节点不同）。 */
+    private boolean onWindows() {
+        java.util.List<String> nodes = getList(Keys.DB_NODES);
+        nodes = nodes.isEmpty() ? getNodes() : nodes;
+        return !nodes.isEmpty() && isWindows(nodes.getFirst());
+    }
+
     static DbType type(Variables v) {
         return DbType.of(v.getString(Keys.DB_TYPE)).orElse(DbType.STANDALONE);
+    }
+
+    /** 库使用 moraine 元数据库（修改时看节点上的现有定义）。 */
+    static boolean usesRestPort(Variables v) {
+        if (DatabasePage.op(v) == Operation.ALTER_DATABASE) {
+            String before = v.getString(Keys.INTERNAL_ALTER_BEFORE);
+            return before != null && Instance.parse(before).metadataType() == MetaType.MORAINE;
+        }
+        return DatabasePage.cluster(v) && type(v) == DbType.CLUSTER_LAKE && SharedStoragePage.type(v) == MetaType.MORAINE;
     }
 
     @Override
@@ -81,6 +100,15 @@ public class DbServerPage extends FormPage {
         Integer portX = getInt(Keys.SERVER_PORTX);
         if (Objects.equals(port, portX)) {
             return Result.error(Keys.SERVER_PORTX, msg("page.server.samePort"));
+        }
+        if (usesRestPort(vars())) {
+            Integer rest = getInt(Keys.SERVER_REST_PORT);
+            if (Objects.equals(rest, port) || Objects.equals(rest, portX)) {
+                return Result.error(Keys.SERVER_REST_PORT, msg("page.server.restPort.clash"));
+            }
+            if ("READ_ONLY".equalsIgnoreCase(getString(Keys.PARAMS + "access_mode"))) {
+                return Result.error(Keys.PARAMS + "access_mode", msg("page.server.moraineReadOnly"));
+            }
         }
         String mem = getString(Keys.SERVER_MEMORY);
         if (mem != null && !mem.isBlank() && !MEMORY.matcher(mem.trim()).matches()) {

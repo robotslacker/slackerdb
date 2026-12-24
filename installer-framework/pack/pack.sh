@@ -11,24 +11,32 @@
 #   VERSION=1.0.0                           # 可以写成命令替换；--version 优先
 #   INSTALLER_JAR=../target/demo-installer.jar   # 安装程序（Spring Boot 可执行 jar）
 #   COMMON_DIST=../../release/target/demo-*-dist.zip   # 与平台无关的程序文件：zip / tar.gz / 目录（glob 取第一个；路径可含空格）
-#   RESOURCE_DIR=../resource                # 发布者准备的平台资源：<RESOURCE_DIR>/<平台>/...
-#   PLATFORM_DIRS="extensions"              # 可选：标配之外，还要从 <RESOURCE_DIR>/<平台>/ 打进平台 payload 的目录
+#   RESOURCE_DIR=../resource                # 发布者准备的平台资源：<RESOURCE_DIR>/<目录>/<资源平台>/...，见下
+#   PLATFORM_DIRS="extensions"              # 可选：标配之外，还要从 <RESOURCE_DIR>/<目录>/<资源平台>/ 打进平台 payload 的目录
 #   PLATFORM_DIRS_WINDOWS="extensions"      # 可选：Windows 平台的附加目录（缺省同 PLATFORM_DIRS）
 #   SAMPLES_DIR=../src/main/resources/samples   # 可选：复制到包里的 samples/
 #   README=README.txt                       # 可选：包里的 README.txt（缺省用 pack.conf 旁边的 README.txt，没有就自动生成）
 #   JAVA_OPTS="-Xmx512m"                    # 可选：安装程序自身的 JVM 参数
 #   HOOK=pack-hook.sh                       # 可选：产品专有校验，非 0 退出即失败（缺省用 pack.conf 旁边的 pack-hook.sh）
 #
+# 资源目录按内容分，再按平台分，平台名用 DuckDB 的写法（与 --host / --targets 的对应关系）：
+#   linux_amd64 = linux-x64，linux_arm64 = linux-aarch64，windows_amd64 = windows-x64
+#   <RESOURCE_DIR>/jdk/linux_amd64/bin/java ...
+#   <RESOURCE_DIR>/winsw/windows_amd64/WinSW-x64.exe
+#   <RESOURCE_DIR>/<附加目录>/linux_amd64/...
+# 打进平台 payload 时去掉平台这一层：jdk/bin/java、winsw/WinSW-x64.exe、<附加目录>/...
+#
 # 标配（内置，不需要也不能在 pack.conf 里配置）：
 #   - 每个平台 payload 都带 jdk/：既用来运行安装程序，也安装到 <安装目录>/jdk 供产品运行；
 #   - Windows 平台 payload 还带 winsw/（注册 Windows 服务）；
-#   - 必须存在：<RESOURCE_DIR>/<平台>/jdk/bin/java（Windows 为 jdk/bin/java.exe 和 winsw/WinSW-x64.exe）；
+#   - 必须存在：jdk/<资源平台>/bin/java（Windows 为 jdk/windows_amd64/bin/java.exe 和 winsw/windows_amd64/WinSW-x64.exe）；
 #   - 安装包输出到仓库根目录的 dist/（本脚本所在的 installer-framework/pack 往上两级），--out 可以另指。
 #
 # 占位文件：<RESOURCE_DIR> 下可以放 <实际文件名>.placeholder，写明这个位置要放什么。它们不算实际文件，也不会打进安装包；
 # 缺少实际文件时，报错信息会指向它。
 #
-# hook 可用的环境变量：HOST、TARGETS、RESOURCE_DIR、COMMON_DIR（解压后的通用程序文件）、STAGE（包目录）、PACK_LANG（zh 或 en）。
+# hook 可用的环境变量：HOST、TARGETS、RESOURCE_DIR、COMMON_DIR（解压后的通用程序文件）、STAGE（包目录）、
+# PAYLOAD_DIR（<PAYLOAD_DIR>/<平台>/<附加目录>/ 是即将打进平台 payload 的副本，hook 可以调整）、PACK_LANG（zh 或 en）。
 #
 # 依赖：bash、tar、unzip、sha256sum 或 shasum；打 Windows 包时需要 zip，
 # 没有 zip 时用 Windows 10 / Server 2019+ 自带的 tar.exe 生成 zip。
@@ -237,6 +245,20 @@ is_windows() {
     case "$1" in windows-*) return 0 ;; *) return 1 ;; esac
 }
 
+# 资源目录里的平台名
+res_platform() {
+    case "$1" in
+        linux-x64) echo linux_amd64 ;;
+        linux-aarch64) echo linux_arm64 ;;
+        windows-x64) echo windows_amd64 ;;
+    esac
+}
+
+# 必需文件在资源目录里的位置：jdk/bin/java -> <RESOURCE_DIR>/jdk/<资源平台>/bin/java
+res_file() {   # <平台> <payload 里的路径>
+    echo "$RES/${2%%/*}/$(res_platform "$1")/${2#*/}"
+}
+
 valid_platform() {
     case "$1" in linux-x64|linux-aarch64|windows-x64) return 0 ;; *) return 1 ;; esac
 }
@@ -296,20 +318,29 @@ fi
 RES="$(abs "$RESOURCE_DIR")"
 for p in "${TARGET_LIST[@]}"; do
     for f in $(required_files "$p"); do
-        [ ! -f "$RES/$p/$f" ] || continue
+        path="$(res_file "$p" "$f")"
+        [ ! -f "$path" ] || continue
+        d="${f%%/*}"
+        dir="$RES/$d/$(res_platform "$p")"
+        if [ -f "$RES/$p/$f" ]; then
+            missing "$path" "$p 平台的 $d" "the $d for $p" \
+                "文件还在旧的目录里，移过来：cp -a \"$RES/$p/$d/.\" \"$dir/\" && rm -r \"$RES/$p/$d\"" \
+                "the files are still in the old directory, move them: cp -a \"$RES/$p/$d/.\" \"$dir/\" && rm -r \"$RES/$p/$d\""
+            continue
+        fi
         case "$f" in
             jdk/*)
-                nested="$(compgen -G "$RES/$p/jdk/*/$(echo "$f" | cut -d/ -f2-)" | head -n 1 || true)"
+                nested="$(compgen -G "$dir/*/${f#*/}" | head -n 1 || true)"
                 if [ -n "$nested" ]; then
-                    missing "$RES/$p/$f" "$p 平台的 JDK" "the JDK for $p" \
-                        "JDK 多套了一层目录（找到 ${nested}），把里面的内容移到 $RES/$p/jdk/ 下" \
-                        "the JDK is one directory too deep (found $nested); move its contents to $RES/$p/jdk/"
+                    missing "$path" "$p 平台的 JDK" "the JDK for $p" \
+                        "JDK 多套了一层目录（找到 ${nested}），把里面的内容移到 $dir/ 下" \
+                        "the JDK is one directory too deep (found $nested); move its contents to $dir/"
                 else
-                    missing "$RES/$p/$f" "$p 平台的 JDK（完整内容，不只是这一个文件）" "the JDK for $p (all of it, not just this file)" \
-                        "把该平台的 JDK 解压，内容放到 $RES/$p/jdk/ 下" "unpack the JDK for this platform and put its contents into $RES/$p/jdk/"
+                    missing "$path" "$p 平台的 JDK（完整内容，不只是这一个文件）" "the JDK for $p (all of it, not just this file)" \
+                        "把该平台的 JDK 解压，内容放到 $dir/ 下" "unpack the JDK for this platform and put its contents into $dir/"
                 fi ;;
             winsw/*)
-                missing "$RES/$p/$f" "WinSW 64 位可执行文件，用来注册 Windows 服务" "the 64-bit WinSW executable, which hosts the Windows services" \
+                missing "$path" "WinSW 64 位可执行文件，用来注册 Windows 服务" "the 64-bit WinSW executable, which hosts the Windows services" \
                     "从 https://github.com/winsw/winsw/releases 下载，按这个文件名保存" "download it from https://github.com/winsw/winsw/releases and save it under this name" ;;
         esac
     done
@@ -317,14 +348,15 @@ for p in "${TARGET_LIST[@]}"; do
     if [ -z "$HOOK" ] || { [ -n "$COMMON_DIST" ] && [ -z "$SRC" ]; }; then
         for d in $(payload_dirs "$p"); do
             case "$d" in jdk|winsw) continue ;; esac
-            ! has_files "$RES/$p/$d" || continue
+            dir="$RES/$d/$(res_platform "$p")"
+            ! has_files "$dir" || continue
             listed=0
             while IFS= read -r f; do
                 [ -n "$f" ] || continue
                 listed=1
                 missing "${f%.placeholder}" "$p 平台的 $d 文件" "a file of $d for $p" "见说明文件" "see the file below"
-            done < <(find "$RES/$p/$d" -name '*.placeholder' 2>/dev/null | sort)
-            [ $listed -eq 1 ] || missing "$RES/$p/$d/" "$p 平台的 $d 目录（pack.conf 的 PLATFORM_DIRS）" "the $d directory for $p (PLATFORM_DIRS in pack.conf)" \
+            done < <(find "$dir" -name '*.placeholder' 2>/dev/null | sort)
+            [ $listed -eq 1 ] || missing "$dir/" "$p 平台的 $d 目录（pack.conf 的 PLATFORM_DIRS）" "the $d directory for $p (PLATFORM_DIRS in pack.conf)" \
                 "建立这个目录并放入产品需要的文件" "create the directory and put the files the product needs into it"
         done
     fi
@@ -375,10 +407,22 @@ PKG="$PRODUCT_ID-installer-$VERSION-$HOST"
 STAGE="$WORK/$PKG"
 mkdir -p "$STAGE/installer" "$STAGE/payload"
 
+# 平台 payload 先摆成安装后的样子（<目录>/...），产品的 hook 可以调整附加目录；标配目录校验通过后再复制
+PAYLOAD_DIR="$WORK/payload"
+copy_resource() {   # <平台> <目录>
+    mkdir -p "$PAYLOAD_DIR/$1/$2"
+    ! has_files "$RES/$2/$(res_platform "$1")" || cp -Rp "$RES/$2/$(res_platform "$1")/." "$PAYLOAD_DIR/$1/$2/"
+}
+for p in "${TARGET_LIST[@]}"; do
+    for d in $(payload_dirs "$p"); do
+        case "$d" in jdk|winsw) ;; *) copy_resource "$p" "$d" ;; esac
+    done
+done
+
 if [ -n "$HOOK" ]; then
     HOOK_PATH="$(abs "$HOOK")"
     info "执行产品校验 $HOOK" "running the product check $HOOK"
-    HOST="$HOST" TARGETS="${TARGET_LIST[*]}" RESOURCE_DIR="$RES" COMMON_DIR="$COMMON_DIR" STAGE="$STAGE" \
+    HOST="$HOST" TARGETS="${TARGET_LIST[*]}" RESOURCE_DIR="$RES" COMMON_DIR="$COMMON_DIR" STAGE="$STAGE" PAYLOAD_DIR="$PAYLOAD_DIR" \
         bash "$HOOK_PATH" || { stop_if_missing; die "产品校验未通过（${HOOK}），没有生成安装包" "the product check failed (${HOOK}), no package was built"; }
 fi
 stop_if_missing
@@ -392,8 +436,12 @@ if [ -n "$COMMON_DIR" ]; then
 fi
 for p in "${TARGET_LIST[@]}"; do
     dirs="$(payload_dirs "$p")"
+    for d in $dirs; do
+        case "$d" in jdk|winsw) copy_resource "$p" "$d" ;; esac
+    done
     # shellcheck disable=SC2086
-    tar -czf "$STAGE/payload/$p.tar.gz" --exclude='*.placeholder' -C "$RES/$p" $dirs
+    tar -czf "$STAGE/payload/$p.tar.gz" --exclude='*.placeholder' -C "$PAYLOAD_DIR/$p" $dirs
+    rm -rf "${PAYLOAD_DIR:?}/$p"
     info "payload/${p}.tar.gz（${dirs}）" "payload/${p}.tar.gz (${dirs})"
 done
 

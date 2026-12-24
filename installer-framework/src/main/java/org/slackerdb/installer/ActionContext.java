@@ -84,8 +84,9 @@ public final class ActionContext {
 
     // ------------------------------------------------------------------ 变量
 
+    /** {@code install.dir} 是当前节点的程序目录。 */
     public String getString(String key) {
-        return flow.vars().getString(key);
+        return PageFlow.DIR.equals(key) ? installDir() : flow.vars().getString(key);
     }
 
     public Integer getInt(String key) {
@@ -105,6 +106,7 @@ public final class ActionContext {
         Map<String, Object> m = new LinkedHashMap<>(ctx.templateVars());
         if (ctx.spec() instanceof org.slackerdb.installer.internal.flow.VarSpec vs) {
             m.putAll(vs.templateVars());
+            m.put(PageFlow.DIR, installDir());
         }
         return m;
     }

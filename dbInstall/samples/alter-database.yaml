@@ -3,7 +3,7 @@
 # Services are not restarted; restart them as shown at the end.
 operation: alterDatabase
 install:
-  mode: local
+  mode: standalone
   dir: /opt/slackerdb
   components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
 database:

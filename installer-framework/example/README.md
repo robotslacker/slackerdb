@@ -86,7 +86,7 @@ mvn -o test -pl installer-framework,installer-framework/example -Dvaadin.skip=tr
 # 1. 构建可执行 jar（含 Vaadin 生产模式前端），在仓库根目录执行
 mvn -pl installer-framework,installer-framework/example package -DskipTests
 
-# 2. 准备 JDK（发布者自备）：example/resource/linux-x64/jdk/bin/java
+# 2. 准备 JDK（发布者自备）：example/resource/jdk/linux_amd64/bin/java
 
 # 3. 打包
 cd installer-framework/example/pack

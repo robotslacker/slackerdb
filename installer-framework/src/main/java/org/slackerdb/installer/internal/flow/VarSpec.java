@@ -32,6 +32,17 @@ public final class VarSpec extends ActionSpec {
     public Set<String> secretValues(Function<String, String> env) {
         Set<String> out = new LinkedHashSet<>();
         for (Field f : vars.defs()) {
+            if (f.getType() == Field.Type.NODES) {
+                for (org.slackerdb.installer.Node n : vars.getNodeList(f.getKey())) {
+                    for (String s : new String[] {n.password(), n.keyPassphrase()}) {
+                        String v = vars.resolve(s);
+                        if (v != null && v.length() >= 3) {
+                            out.add(v);
+                        }
+                    }
+                }
+                continue;
+            }
             if (f.isSecret()) {
                 String v = vars.getString(f.getKey());
                 if (v != null && v.length() >= 3) {

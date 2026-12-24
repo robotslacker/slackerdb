@@ -34,7 +34,7 @@ class DbInstallTest {
 
     static final String FAKE_JAVA = """
             #!/bin/sh
-            # args: -cp <jar> <probe> <extDir> <storageRoot> <metaUrl> <node> <token>
+            # args: -cp <jar> <probe> <extDir> <storageRoot> <metaType> <metaLocation> <node> <token>
             root="$5"
             # Windows 上用 Git Bash 的 sh 执行时，把 C:/... 转成 /c/... 再写文件
             if command -v cygpath >/dev/null 2>&1; then root="$(cygpath -u "$root")"; fi
@@ -47,6 +47,7 @@ class DbInstallTest {
             if [ -f "$root/FAIL" ]; then echo "PROBE_FAILED storage write: denied"; exit 1; fi
             mkdir -p "$root/_install_probe"
             echo "$token" > "$root/_install_probe/$node.parquet"
+            echo "$6 $7" > "$root/_install_probe/$node.meta"
             env | grep -E '^(AWS_|DUCKDB_|SLACKERDB_PROBE)' > "$root/_install_probe/$node.env"
             echo PROBE_OK
             """;
@@ -104,9 +105,16 @@ class DbInstallTest {
                 .common("conf/dbserver.conf", "port=4309\n")
                 .platform("linux-x64", "jdk/bin/java", FAKE_JAVA)
                 .platform("linux-x64", "extensions/v1.4.0/linux_amd64/httpfs.duckdb_extension", "ext")
+                .platform("linux-x64", "extensions/v1.4.0/linux_amd64/ducklake.duckdb_extension", "ext")
+                .platform("linux-x64", "extensions/v1.4.0/linux_amd64/postgres_scanner.duckdb_extension", "ext")
+                .platform("linux-x64", "extensions/v1.4.0/linux_amd64/sqlite_scanner.duckdb_extension", "ext")
+                .platform("linux-x64", "extensions/v1.4.0/linux_amd64/quack.duckdb_extension", "ext")
+                .platform("linux-x64", "extensions/v1.4.0/linux_amd64/moraine.duckdb_extension", "ext")
                 .platform("windows-x64", "jdk/bin/java.exe", "stub")
                 .platform("windows-x64", "winsw/WinSW-x64.exe", "stub")
                 .platform("windows-x64", "extensions/v1.4.0/windows_amd64/httpfs.duckdb_extension", "ext")
+                .platform("windows-x64", "extensions/v1.4.0/windows_amd64/ducklake.duckdb_extension", "ext")
+                .platform("windows-x64", "extensions/v1.4.0/windows_amd64/postgres_scanner.duckdb_extension", "ext")
                 .build();
         tester = InstallerTester.of(DbInstallApp.class, Files.createDirectories(tmp.resolve("root")))
                 .packageHome(pkg)
@@ -416,7 +424,13 @@ class DbInstallTest {
     void sharedStorageValidation() {
         TestRun run = tester.run(CLUSTER.replace("url: postgres:", "url: mysql:"));
         assertEquals(1, run.exitCode());
-        assertTrue(run.output().contains("PostgreSQL"), run.output());
+        assertTrue(run.output().contains("moraine 用于多个节点时"), run.output());
+        run = tester.run(CLUSTER.replace("url: postgres:", "type: postgres\n    url: mysql:"));
+        assertEquals(1, run.exitCode());
+        assertTrue(run.output().contains("PostgreSQL 的连接串应为"), run.output());
+        run = tester.run(CLUSTER.replace("url: postgres:", "type: quack\n    url: postgres:"));
+        assertEquals(1, run.exitCode());
+        assertTrue(run.output().contains("quack:主机:端口"), run.output());
         run = tester.run(CLUSTER.replace("type: fs", "type: s3"));
         assertEquals(1, run.exitCode());
         assertTrue(run.output().contains("s3://"), run.output());
@@ -465,6 +479,140 @@ class DbInstallTest {
         assertTrue(envText.contains("DUCKDB_S3_USE_SSL=false"), envText);
         assertPrivate(env);
         assertTrue(anyPrivileged(run, "n1", "systemctl restart slackerdb-sales-server"));
+    }
+
+    // ------------------------------------------------------------------ 元数据库类型
+
+    /** 只有一个节点的集群，元数据库段换成 {@code metadata}。 */
+    private static String oneNode(String metadata) {
+        return CLUSTER.replace("nodes: [n1, n2]", "nodes: [n1]")
+                .replace("    url: postgres:dbname=lake host=pg.local?user=slacker\n    password: ${env:META_PW}\n", metadata);
+    }
+
+    private static String create(String install, String name) {
+        return install.replace("operation: install", "operation: createDatabase") + """
+                database:
+                  name: %s
+                  type: cluster-lake
+                  server:
+                    port: 14309
+                    portX: 14310
+                """.formatted(name);
+    }
+
+    @Test
+    void moraineIsTheDefaultMetadata() throws Exception {
+        tester.env("S3_SECRET", "s3-secret-9").env("LAKE_TOKEN", "rest-secret-7");
+        String cluster = CLUSTER_S3.replace("    url: quack:meta.local:7777\n    password: tok-1\n",
+                "    restToken: ${env:LAKE_TOKEN}\n");
+        ok(cluster);
+        TestRun run = ok(create(cluster, "sales") + "    restPort: 14311\n");
+        String conf = run.read("slackerdb/databases/sales/dbserver.conf");
+        assertTrue(conf.contains("ducklake_meta=moraine:s3://lake/slackerdb/_moraine/sales/catalog?rest_port=14311\n"), conf);
+        assertTrue(conf.contains("ducklake_path=us-east-1:http://minio.local:9000/lake/slackerdb/sales/\n"), conf);
+        assertFalse(conf.contains("ducklake_metadata_schema"), "只有 PostgreSQL 和 quack 用 schema 区分库");
+        String env = Files.readString(tester.root().resolve("slackerdb/service/slackerdb-sales-server.env"));
+        assertTrue(env.contains("SLACKERDB_CLUSTER_REST_TOKEN=rest-secret-7"), env);
+        String yaml = run.read("slackerdb/databases/sales/instance.yaml");
+        assertTrue(yaml.contains("metadataType: moraine") && yaml.contains("restPort: 14311"), yaml);
+        assertFalse(yaml.contains("rest-secret-7") || conf.contains("rest-secret-7") || run.output().contains("rest-secret-7"));
+
+        // 第二个库的元数据服务端口（缺省 4311）不能与已有的相同
+        TestRun clash = tester.run(create(cluster, "orders").replace("14309", "14409").replace("14310", "14410")
+                + "    restPort: 14311\n");
+        assertEquals(1, clash.exitCode(), clash::toString);
+        assertTrue(clash.output().contains("端口 14311 已被数据库 sales 使用"), clash.output());
+
+        // 修改端口，其余不变
+        TestRun alter = ok(cluster.replace("operation: install", "operation: alterDatabase") + """
+                database:
+                  name: sales
+                  server:
+                    restPort: 14312
+                """);
+        conf = alter.read("slackerdb/databases/sales/dbserver.conf");
+        assertTrue(conf.contains("rest_port=14312\n") && conf.contains("port=14309\n"), conf);
+    }
+
+    @Test
+    void moraineOnSharedFileSystemNeedsOneNode() {
+        TestRun run = tester.run(CLUSTER.replace("    url: postgres:dbname=lake host=pg.local?user=slacker\n    password: ${env:META_PW}\n",
+                "    type: moraine\n"));
+        assertEquals(1, run.exitCode(), run::toString);
+        assertTrue(run.output().contains("共享存储必须是 S3"), run.output());
+        String one = oneNode("    type: moraine\n");
+        run = ok(one);
+        assertTrue(run.read("shared/_install_probe/n1.meta").startsWith("moraine "), run::toString);
+        run = ok(create(one, "sales"));
+        assertTrue(run.read("slackerdb/databases/sales/dbserver.conf").contains("/shared/_moraine/sales/catalog?rest_port=4311\n"));
+    }
+
+    @Test
+    void fileMetadataNeedsOneNode() {
+        for (String type : List.of("sqlite", "duckdb")) {
+            String meta = "    type: " + type + "\n    path: ${root}/meta-" + type + "\n";
+            TestRun run = tester.run(oneNode(meta).replace("nodes: [n1]", "nodes: [n1, n2]"));
+            assertEquals(1, run.exitCode(), run::toString);
+            assertTrue(run.output().contains("只能用于一个节点"), run.output());
+            run = tester.run(oneNode("    type: " + type + "\n"));
+            assertEquals(1, run.exitCode(), run::toString);
+            assertTrue(run.output().contains("请填写存放元数据文件的目录"), run.output());
+        }
+        String one = oneNode("    type: sqlite\n    path: ${root}/meta\n");
+        ok(one);
+        TestRun run = ok(create(one, "sales"));
+        String conf = run.read("slackerdb/databases/sales/dbserver.conf");
+        assertTrue(conf.contains("ducklake_meta=sqlite:" + slash(tester.root()) + "/meta/sales/catalog.sqlite\n"), conf);
+        assertTrue(run.exists("meta/sales"), "目录由安装器建好");
+
+        run = tester.run(one.replace("operation: install", "operation: addNodes") + "cluster:\n  addNodes: [n2]\n");
+        assertEquals(1, run.exitCode(), run::toString);
+        assertTrue(run.output().contains("只能用于一个节点"), run.output());
+
+        // 换成另一种元数据库：已有的库不能跟着变
+        run = tester.run(create(oneNode("    type: duckdb\n    path: ${root}/meta\n"), "sales"));
+        assertEquals(1, run.exitCode(), run::toString);
+        assertTrue(run.output().contains("元数据库类型是 sqlite"), run.output());
+    }
+
+    @Test
+    void windowsPackageWithoutMoraine() {
+        tester.nodePlatform("n1", "windows-x64");
+        String yaml = oneNode("    type: moraine\n").replace("path: ${root}/shared", "path: \\\\fs01\\lake");
+        TestRun run = tester.dryRun(yaml);
+        assertEquals(1, run.exitCode(), run::toString);
+        assertTrue(run.output().contains("windows-x64 平台没有 moraine 扩展"), run.output());
+    }
+
+    // ------------------------------------------------------------------ 单机部署到多个节点
+
+    @Test
+    void standaloneOnSeveralNodes() {
+        String install = INSTALL.replace("install:\n", "install:\n  mode: standalone\n  nodes: [local, n1]\n");
+        TestRun run = ok(install);
+        assertTrue(run.nodeSucceeded("local") && run.nodeSucceeded("n1"), run.output());
+        assertFalse(run.output().contains("共享存储"), "单机不涉及共享存储\n" + run.output());
+
+        String create = CREATE.replace("install:\n", "install:\n  mode: standalone\n  nodes: [local, n1]\n");
+        run = tester.run(create);
+        assertEquals(1, run.exitCode(), run::toString);
+        assertTrue(run.output().contains("只能部署在一个节点上"), run.output());
+        int local = privilegedCount("local");
+        run = ok(create.replace("  name: sales\n", "  name: sales\n  nodes: [n1]\n"));
+        assertTrue(anyPrivileged(run, "n1", "slackerdb-sales-server"));
+        assertTrue(privilegedSince("local", local).isEmpty(), "只在指定节点上创建");
+    }
+
+    @Test
+    void standaloneNodesCanBeAddedAndRemoved() {
+        ok(INSTALL);
+        TestRun run = ok(INSTALL.replace("operation: install", "operation: addNodes") + "cluster:\n  addNodes: [n1]\n");
+        String updated = run.updatedResponse();
+        assertTrue(updated != null && updated.contains("- local") && updated.contains("- n1"), String.valueOf(updated));
+        run = ok(INSTALL.replace("operation: install", "operation: removeNodes")
+                .replace("install:\n", "install:\n  nodes: [local, n1]\n") + "cluster:\n  removeNodes: [local]\n");
+        updated = run.updatedResponse();
+        assertTrue(updated != null && updated.contains("- n1") && !updated.contains("- local"), String.valueOf(updated));
     }
 
     private static String clusterCreate(String name) {
@@ -594,6 +742,73 @@ class DbInstallTest {
         assertFalse(updated.contains("pg-secret-1"), updated);
     }
 
+    /** 每个节点有自己的登录和目录：安装、建库、添加节点、移除节点都按各自的目录进行。 */
+    @Test
+    void everyNodeHasItsOwnDirectory() {
+        String own = CLUSTER.replace("  nodes: [n1, n2]\n  dir: ${root}/slackerdb\n", """
+                  nodes:
+                    - host: n1
+                      os: linux
+                      user: alice
+                      dir: ${root}/one
+                    - host: n2
+                      user: bob
+                      dir: ${root}/two
+                """);
+        TestRun run = ok(own);
+        assertTrue(run.exists("one/bin/dbserver.sh") && run.exists("two/bin/dbserver.sh"), run.output());
+        run = ok(own.replace("operation: install", "operation: createDatabase") + "database:\n  name: sales\n  type: cluster-lake\n");
+        assertTrue(run.read("one/databases/sales/dbserver.conf").contains("/one/"), run.read("one/databases/sales/dbserver.conf"));
+        assertTrue(run.read("two/databases/sales/dbserver.conf").contains("/two/"), run.read("two/databases/sales/dbserver.conf"));
+
+        run = ok(own.replace("operation: install", "operation: addNodes") + """
+                cluster:
+                  addNodes:
+                    - host: n3
+                      user: carol
+                      password: ${env:META_PW}
+                      dir: ${root}/three
+                """);
+        assertTrue(run.read("three/databases/sales/dbserver.conf").contains("/three/"), run.output());
+        assertEquals("carol", tester.login("n3").getUser());
+        String updated = run.updatedResponse();
+        assertTrue(updated.contains("user: alice") && updated.contains("user: carol") && updated.contains("/three"), updated);
+
+        run = ok(own.replace("operation: install", "operation: removeNodes") + "cluster:\n  removeNodes: [n2]\n");
+        assertFalse(run.exists("two/bin"), run.output());
+        assertTrue(run.exists("one/bin/dbserver.sh"), run.output());
+        assertFalse(run.updatedResponse().contains("user: bob"), run.updatedResponse());
+    }
+
+    /** 真实的 dbserver jar 是 Spring Boot 格式，DuckDB 驱动在 BOOT-INF/lib 里的 jar 中：探针要能取出来用。 */
+    @Test
+    void probeFindsDriverNestedInServerJar() throws Exception {
+        Path driver = Path.of(org.duckdb.DuckDBDriver.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+        Path jar = tmp.resolve("server.jar");
+        try (var out = new java.util.zip.ZipOutputStream(Files.newOutputStream(jar))) {
+            out.setLevel(0);
+            out.putNextEntry(new java.util.zip.ZipEntry("BOOT-INF/lib/duckdb_jdbc-x.jar"));
+            Files.copy(driver, out);
+            out.closeEntry();
+        }
+        Path probe = Files.writeString(tmp.resolve("SharedProbe.java"),
+                org.slackerdb.dbinstall.actions.SharedProbeAction.resource("probe/SharedProbe.java"));
+        Process p = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-cp", jar.toString(),
+                probe.toString(), tmp.resolve("noext").toString(), "-", "duckdb", tmp.toString(), "n1", "t")
+                .redirectErrorStream(true).start();
+        String text = new String(p.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        // 没有扩展，停在加载扩展这一步：说明驱动已经加载并连上了 DuckDB
+        assertTrue(text.contains("PROBE_FAILED extensions"), text);
+    }
+
+    @Test
+    void mixedLinuxAndWindowsNodesNeedS3() {
+        tester.nodePlatform("n2", "windows-x64");
+        TestRun run = tester.run(CLUSTER);
+        assertEquals(1, run.exitCode());
+        assertTrue(run.output().contains("请使用 S3"), run.output());
+    }
+
     @Test
     void removeNodesRules() {
         ok(CLUSTER);
@@ -648,7 +863,7 @@ class DbInstallTest {
                 throw new java.io.UncheckedIOException(e);
             }
         };
-        ok(sample.apply("install-local.yaml"));
+        ok(sample.apply("install-standalone.yaml"));
         ok(sample.apply("create-database.yaml"));
         TestRun alter = ok(sample.apply("alter-database.yaml"));
         assertTrue(alter.read("slackerdb/databases/sales/dbserver.conf").contains("threads=16"));
@@ -656,7 +871,7 @@ class DbInstallTest {
         for (String f : List.of("install-cluster.yaml", "add-nodes.yaml", "remove-nodes.yaml")) {
             assertEquals(List.of(), tester.validate(sample.apply(f)), f);
         }
-        tester.env("NODE_PASSWORD", "d").nodePlatform("10.0.0.21", "windows-x64").nodePlatform("10.0.0.22", "windows-x64");
+        tester.env("NODE1_PASSWORD", "d").env("NODE2_PASSWORD", "e").nodePlatform("10.0.0.21", "windows-x64").nodePlatform("10.0.0.22", "windows-x64");
         assertEquals(List.of(), tester.validate(sample.apply("install-cluster-windows.yaml")
                 .replace("C:\\slackerdb", "${root}/slackerdb-win")), "install-cluster-windows.yaml");
         try (Stream<Path> files = Files.list(Path.of("samples"))) {

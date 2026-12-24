@@ -8,6 +8,7 @@ import org.slackerdb.installer.InstallPage;
 import org.slackerdb.installer.InstallerApp;
 import org.slackerdb.installer.InstallerPage;
 import org.slackerdb.installer.Language;
+import org.slackerdb.installer.Node;
 import org.slackerdb.installer.Result;
 import org.slackerdb.installer.SummaryPage;
 import org.slackerdb.installer.internal.InstallerRuntime;
@@ -51,7 +52,7 @@ public final class PageFlow {
 
     private static final ThreadLocal<PageFlow> CURRENT = new ThreadLocal<>();
 
-    /** 安装变量：部署模式 local/cluster。 */
+    /** 安装变量：部署方式 standalone/cluster。 */
     public static final String MODE = "install.mode";
     public static final String DIR = "install.dir";
     public static final String COMPONENTS = "install.components";
@@ -156,6 +157,76 @@ public final class PageFlow {
 
     public boolean isCluster() {
         return "cluster".equals(vars.getString(MODE));
+    }
+
+    /** 要安装的节点；单机部署没有节点页时只有本机。 */
+    public List<String> nodes() {
+        List<String> n = vars.getList(NODES);
+        return n.isEmpty() && !isCluster() ? List.of(TargetConnector.LOCAL) : n;
+    }
+
+    /**
+     * 要安装的节点及设置：节点自己没有写的登录项取 {@code install.ssh.*}（响应文件里全部节点共用的写法），
+     * 用户缺省是当前用户，端口缺省 22。程序目录没有写时为 null。引用（{@code ${env:NAME}}）没有展开。
+     */
+    public List<Node> nodeList() {
+        Node shared = new Node("*", null, vars.getInt(SSH_PORT) == null ? Integer.valueOf(22) : vars.getInt(SSH_PORT),
+                text(SSH_USER) == null ? System.getProperty("user.name") : text(SSH_USER), text(SSH_PASSWORD), text(SSH_KEY),
+                text(SSH_PASSPHRASE), null);
+        List<Node> own = vars.getNodeList(NODES);
+        if (own.isEmpty() && !isCluster()) {
+            own = List.of(Node.of(TargetConnector.LOCAL));
+        }
+        return own.stream().map(n -> n.orElse(shared)).toList();
+    }
+
+    private String text(String key) {
+        Object v = vars.raw(key);
+        return v == null ? null : String.valueOf(v);
+    }
+
+    /** 节点的程序目录（已展开）。 */
+    public String installDirOf(String node) {
+        for (Node n : nodeList()) {
+            if (n.host().equals(node) && n.dir() != null) {
+                return vars.resolve(n.dir());
+            }
+        }
+        return vars.getString(DIR);
+    }
+
+    /** 把节点各自的登录和程序目录写进部署段。 */
+    static void applyNodes(DeploymentSpec d, List<Node> nodes, Function<String, String> resolve) {
+        for (Node n : nodes) {
+            SshSpec ssh = null;
+            if (!n.isLocal()) {
+                ssh = new SshSpec();
+                ssh.setUser(resolve.apply(n.user()));
+                ssh.setPort(n.port() == null ? 22 : n.port());
+                ssh.setPrivateKey(resolve.apply(n.keyFile()));
+                ssh.setPassword(resolve.apply(n.password()));
+                ssh.setPassphrase(resolve.apply(n.keyPassphrase()));
+            }
+            d.setNode(n.host(), ssh, n.dir() == null ? null : resolve.apply(n.dir()));
+        }
+    }
+
+    /** 节点是 Windows：已连接的看实际平台，否则看选择的操作系统。 */
+    public boolean isWindows(String node) {
+        for (Host h : hostPool.peek()) {
+            if (h.name().equals(node)) {
+                return h.isWindows();
+            }
+        }
+        if (TargetConnector.LOCAL.equals(node)) {
+            return runtime.localPlatform().isWindows();
+        }
+        return nodeList().stream().anyMatch(n -> n.host().equals(node) && n.isWindows());
+    }
+
+    /** 只装本机（不需要 SSH）。 */
+    public boolean localOnly() {
+        return nodes().equals(List.of(TargetConnector.LOCAL));
     }
 
     public void addListener(Runnable r) {
@@ -401,7 +472,9 @@ public final class PageFlow {
         List<Result> errors = problems.stream().filter(Result::isError).toList();
         List<Result> warnings = problems.stream().filter(Result::isWarn).toList();
         for (Result r : problems) {
-            if (r.key() != null && r.isError()) {
+            boolean onPage = page.getFields().stream()
+                    .anyMatch(f -> f.isValue() && f.getKey().equals(r.key()) && f.isVisible(vars));
+            if (onPage && r.isError()) {
                 st.fieldError(r.key(), r.message());
             } else {
                 st.message(r);
@@ -537,9 +610,9 @@ public final class PageFlow {
     // ================================================================== 目标机
 
     /** 目标机（按当前的部署设置连接，设置变化时重连）。 */
-    /** 本机模式：本机是 Windows；集群模式：已连接的节点全部是 Windows（还没连接时为 false，不会触发连接）。 */
+    /** 只装本机：本机是 Windows；否则：已连接的节点全部是 Windows（还没连接时为 false，不会触发连接）。 */
     public boolean targetsAreWindows() {
-        if (!isCluster()) {
+        if (localOnly()) {
             return runtime.localPlatform().isWindows();
         }
         List<Host> connected = hostPool.peek();
@@ -582,7 +655,7 @@ public final class PageFlow {
             if (!sb.isEmpty()) {
                 sb.append('\n');
             }
-            sb.append(hs.size() > 1 || isCluster() ? I18n.t("common.keyPrefix", hs.get(i).name()) : "").append(r.message());
+            sb.append(!localOnly() ? I18n.t("common.keyPrefix", hs.get(i).name()) : "").append(r.message());
         }
         if (worst.message() == null) {
             return Result.ok();
@@ -624,17 +697,10 @@ public final class PageFlow {
         spec.setApiVersion(product().apiVersion());
         spec.setAction("install");
         DeploymentSpec d = spec.getDeployment();
-        d.setMode(isCluster() ? Mode.CLUSTER : Mode.LOCAL);
+        d.setMode(localOnly() ? Mode.LOCAL : Mode.CLUSTER);
         d.setInstallDir(vars.getString(DIR));
-        if (isCluster()) {
-            SshSpec ssh = new SshSpec();
-            ssh.setUser(vars.getString(SSH_USER));
-            Integer port = vars.getInt(SSH_PORT);
-            ssh.setPort(port == null ? 22 : port);
-            ssh.setPrivateKey(vars.getString(SSH_KEY));
-            ssh.setPassword(vars.getString(SSH_PASSWORD));
-            ssh.setPassphrase(vars.getString(SSH_PASSPHRASE));
-            d.setSsh(ssh);
+        applyNodes(d, nodeList(), vars::resolve);
+        if (!localOnly()) {
             d.setNodes(targetNodes());
             Map<String, List<String>> roles = new LinkedHashMap<>();
             vars.getMap(ROLES).forEach((node, v) -> roles.put(node, VariableStore.splitList(
@@ -663,11 +729,11 @@ public final class PageFlow {
     }
 
     /**
-     * 集群模式下本次执行的节点：安装页 {@link InstallPage#getTargetNodes()} 给出的子集（保持 install.nodes 的顺序），
+     * 有多个节点时本次执行的节点：安装页 {@link InstallPage#getTargetNodes()} 给出的子集（保持 install.nodes 的顺序），
      * 没有给出时为全部节点。不在 install.nodes 中的节点直接报错，避免在未连接检查过的机器上执行。
      */
     public List<String> targetNodes() {
-        List<String> all = new ArrayList<>(vars.getList(NODES));
+        List<String> all = new ArrayList<>(nodes());
         InstallPage ip = page(InstallPage.class);
         if (ip == null) {
             return all;
@@ -1013,11 +1079,10 @@ public final class PageFlow {
         private String platform;
 
         synchronized List<Host> get(PageFlow flow) {
-            String sig = flow.isCluster()
-                    ? "cluster|" + flow.vars.getList(NODES) + "|" + flow.vars.getString(SSH_USER) + "|"
-                    + flow.vars.getString(SSH_PORT) + "|" + flow.vars.getString(SSH_KEY)
-                    + "|" + java.util.Objects.hashCode(flow.vars.getString(SSH_PASSWORD))
-                    + "|" + java.util.Objects.hashCode(flow.vars.getString(SSH_PASSPHRASE))
+            String sig = !flow.localOnly()
+                    ? "nodes|" + String.join("|", flow.nodeList().stream().map(n -> String.join(",", n.host(),
+                            String.valueOf(n.os()), String.valueOf(n.port()), String.valueOf(n.user()), String.valueOf(n.keyFile()),
+                            String.valueOf(java.util.Objects.hash(n.password(), n.keyPassphrase())))).toList())
                     : "local";
             if (sig.equals(signature) && !hosts.isEmpty()) {
                 return hosts;
@@ -1025,17 +1090,10 @@ public final class PageFlow {
             close();
             DeploymentSpec d = new DeploymentSpec();
             List<String> nodes;
-            if (flow.isCluster()) {
+            if (!flow.localOnly()) {
                 d.setMode(Mode.CLUSTER);
-                SshSpec ssh = new SshSpec();
-                ssh.setUser(flow.vars.getString(SSH_USER));
-                Integer port = flow.vars.getInt(SSH_PORT);
-                ssh.setPort(port == null ? 22 : port);
-                ssh.setPrivateKey(flow.vars.getString(SSH_KEY));
-                ssh.setPassword(flow.vars.getString(SSH_PASSWORD));
-                ssh.setPassphrase(flow.vars.getString(SSH_PASSPHRASE));
-                d.setSsh(ssh);
-                nodes = flow.vars.getList(NODES);
+                applyNodes(d, flow.nodeList(), flow.vars::resolve);
+                nodes = flow.nodes();
                 if (nodes.isEmpty()) {
                     throw new IllegalStateException(I18n.t("flow.noNodes"));
                 }
@@ -1058,10 +1116,16 @@ public final class PageFlow {
             });
             List<Host> ok = new ArrayList<>();
             List<String> failures = new ArrayList<>();
+            Map<String, String> chosenOs = new java.util.HashMap<>();
+            flow.nodeList().forEach(n -> chosenOs.put(n.host(), n.os()));
             for (String n : nodes) {
                 Object r = results.get(n);
                 if (r instanceof Target t) {
-                    ok.add(new HostImpl(t));
+                    ok.add(new HostImpl(t, () -> flow.installDirOf(n)));
+                    String os = chosenOs.get(n);
+                    if (os != null && Node.WINDOWS.equals(os) != t.platform().isWindows()) {
+                        failures.add(I18n.t("common.kv", n, I18n.t("node.osMismatch", I18n.t("node.os." + os), t.platform().id())));
+                    }
                 } else {
                     failures.add(I18n.t("common.kv", n, rootMessage((Throwable) r)));
                 }

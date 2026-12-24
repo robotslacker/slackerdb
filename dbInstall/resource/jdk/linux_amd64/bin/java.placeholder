@@ -1,0 +1,20 @@
+占位文件：这里需要放实际的 java（与本文件同目录，去掉 .placeholder 后缀）。
+本文件只是说明，不会打进安装包；放好实际文件后不用删除它。
+
+内容：Linux x86-64 平台的 JDK 21，完整的 JDK（glibc 版本，不能用 musl / Alpine 版），不只是这一个文件。
+      它用来运行安装程序，也会安装到目标机供 SlackerDB 使用。
+来源：Eclipse Temurin 等常见发行版，例如 https://adoptium.net/temurin/releases/?version=21
+放法：把 JDK 的内容解压到 dbInstall/resource/jdk/linux_amd64/ 下，不要多套一层目录。在源码根目录执行：
+  tar -xzf <JDK 包>.tar.gz --strip-components=1 -C dbInstall/resource/jdk/linux_amd64
+检查：dbInstall/resource/jdk/linux_amd64/bin/java 存在。
+
+----------------------------------------------------------------------
+Placeholder: the real java belongs here (same directory, without the .placeholder suffix).
+This file is only a description and is never packed; keep it when the real file is in place.
+
+What:  JDK 21 for Linux x86-64, the complete JDK (a glibc build, not musl / Alpine), not just this file.
+       It runs the installer and is installed on the target machine for SlackerDB.
+Where: Eclipse Temurin or another common distribution, e.g. https://adoptium.net/temurin/releases/?version=21
+How:   unpack the contents of the JDK into dbInstall/resource/jdk/linux_amd64/ without an extra directory level. In the source root:
+  tar -xzf <JDK package>.tar.gz --strip-components=1 -C dbInstall/resource/jdk/linux_amd64
+Check: dbInstall/resource/jdk/linux_amd64/bin/java exists.

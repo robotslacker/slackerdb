@@ -39,6 +39,7 @@ import org.slackerdb.installer.LicensePage;
 import org.slackerdb.installer.NodesPage;
 import org.slackerdb.installer.ReadmePage;
 import org.slackerdb.installer.Result;
+import org.slackerdb.installer.SelectSoftwareTargetPage;
 import org.slackerdb.installer.SummaryPage;
 import org.slackerdb.installer.SystemCheckPage;
 import org.slackerdb.installer.WelcomePage;
@@ -412,6 +413,11 @@ public class InstallerView extends VerticalLayout implements HasDynamicTitle {
         if (page instanceof NodesPage) {
             root.add(testConnection(f));
         }
+        if (page instanceof SelectSoftwareTargetPage && f.nodeList().stream().anyMatch(n -> n.dir() != null)) {
+            root.add(strong(I18n.t("web.target.nodeDirs")));
+            root.add(problem(Result.info(String.join("\n", f.nodeList().stream()
+                    .map(n -> I18n.t("common.kv", n.host(), n.dir() == null ? I18n.t("web.target.commonDir") : n.dir())).toList()))));
+        }
         return root;
     }
 
@@ -429,6 +435,22 @@ public class InstallerView extends VerticalLayout implements HasDynamicTitle {
             }
             case SECTION -> {
                 return new H4(field.getLabel());
+            }
+            case BUTTON -> {
+                Button b = new Button(field.getLabel(), e -> WebSession.submit(field.getLabel(), () -> {
+                    InstallerPage p = f.currentPage();
+                    f.status(p).clear();
+                    Result r = f.call(() -> field.getHandler().get());
+                    if (r != null) {
+                        f.status(p).message(r);
+                    }
+                }));
+                b.setEnabled(!WebSession.busy());
+                return b;
+            }
+            case NODES -> {
+                return NodeEditor.create(field.getLabel(), field.getHelp(), error, f.vars().getNodeList(key), f,
+                        list -> f.vars().set(key, list));
             }
             case BOOLEAN -> {
                 Checkbox cb = new Checkbox(field.getLabel(), f.vars().getBool(key));
@@ -756,11 +778,11 @@ public class InstallerView extends VerticalLayout implements HasDynamicTitle {
         v.setPadding(false);
         if (form.isClusterAllowed()) {
             RadioButtonGroup<String> mode = new RadioButtonGroup<>(I18n.t("page.mode.field"));
-            mode.setItems("local", "cluster");
+            mode.setItems("local", "nodes");
             mode.setItemLabelGenerator(m -> I18n.t("web.uninstall.mode." + m));
-            mode.setValue(form.isCluster() ? "cluster" : "local");
+            mode.setValue(form.isCluster() ? "nodes" : "local");
             mode.addValueChangeListener(e -> {
-                form.cluster("cluster".equals(e.getValue()));
+                form.cluster("nodes".equals(e.getValue()));
                 WebSession.changed();
             });
             v.add(mode);
@@ -774,47 +796,11 @@ public class InstallerView extends VerticalLayout implements HasDynamicTitle {
         dir.addValueChangeListener(e -> form.dir(e.getValue()));
         v.add(dir);
         if (form.isCluster()) {
-            TextArea nodes = new TextArea(I18n.t("page.nodes.nodes"));
-            nodes.setValue(String.join("\n", form.nodes()));
-            nodes.setWidth("32em");
-            nodes.setValueChangeMode(ValueChangeMode.EAGER);
-            nodes.addValueChangeListener(e -> form.nodes(UninstallForm.parseNodes(e.getValue())));
-            TextField user = new TextField(I18n.t("page.nodes.sshUser"));
-            user.setWidth("23em");
-            user.setValue(form.user());
-            user.setValueChangeMode(ValueChangeMode.EAGER);
-            user.addValueChangeListener(e -> form.user(e.getValue()));
-            TextField port = new TextField(I18n.t("page.nodes.sshPort"));
-            port.setValue(String.valueOf(form.port()));
-            port.setWidth("8em");
-            port.setValueChangeMode(ValueChangeMode.EAGER);
-            port.addValueChangeListener(e -> {
-                try {
-                    form.port(Integer.parseInt(e.getValue().trim()));
-                    port.setInvalid(false);
-                } catch (NumberFormatException ex) {
-                    port.setInvalid(true);
-                }
-            });
-            TextField key = new TextField(I18n.t("page.nodes.keyFile"));
-            key.setValue(form.keyFile());
-            key.setWidth("32em");
-            key.setHelperText(I18n.t("page.nodes.keyFileHelp"));
-            key.setValueChangeMode(ValueChangeMode.EAGER);
-            key.addValueChangeListener(e -> form.keyFile(e.getValue()));
-            PasswordField pw = new PasswordField(I18n.t("page.nodes.password"));
-            pw.setWidth("15.5em");
-            pw.setValue(form.password());
-            pw.setHelperText(I18n.t("web.uninstall.passwordHelp"));
-            pw.setValueChangeMode(ValueChangeMode.EAGER);
-            pw.addValueChangeListener(e -> form.password(e.getValue()));
-            PasswordField pp = new PasswordField(I18n.t("page.nodes.passphrase"));
-            pp.setWidth("15.5em");
-            pp.setValue(form.passphrase());
-            pp.setHelperText(I18n.t("page.nodes.passphraseHelp"));
-            pp.setValueChangeMode(ValueChangeMode.EAGER);
-            pp.addValueChangeListener(e -> form.passphrase(e.getValue()));
-            v.add(nodes, new HorizontalLayout(user, port), key, new HorizontalLayout(pw, pp));
+            v.add(NodeEditor.create(I18n.t("page.nodes.nodes"), I18n.t("web.uninstall.nodesHelp"), null, form.nodes(),
+                    WebSession.flow(), list -> {
+                        form.nodes(list);
+                        WebSession.changed();
+                    }));
         }
         Checkbox data = new Checkbox(I18n.t("web.uninstall.removeData"), form.removeData());
         data.addValueChangeListener(e -> form.removeData(e.getValue()));
@@ -830,7 +816,7 @@ public class InstallerView extends VerticalLayout implements HasDynamicTitle {
             return;
         }
         String where = form.isCluster()
-                ? I18n.t("web.uninstall.whereCluster", form.dir(), String.join(", ", form.nodes()))
+                ? I18n.t("web.uninstall.whereCluster", form.dir(), String.join("; ", form.nodes().stream().map(org.slackerdb.installer.Node::describe).toList()))
                 : I18n.t("web.uninstall.whereLocal", form.dir());
         if (form.removeData()) {
             Dialogs.confirmByTyping(I18n.t("web.uninstall.title"), where + "\n\n" + I18n.t("web.uninstall.confirmData"),
@@ -870,7 +856,7 @@ public class InstallerView extends VerticalLayout implements HasDynamicTitle {
         root.setPadding(false);
         root.setSpacing(false);
         ComponentManifest m = f.runtime().components();
-        String platform = f.isCluster() ? null : f.localPlatform().id();
+        String platform = f.localOnly() ? f.localPlatform().id() : null;
         Map<String, Long> sizes = platform == null ? Map.of() : f.runtime().payload().fileSizes(platform);
         for (ComponentDef c : m.roots()) {
             addComponent(root, f, m, c, platform, sizes, 0);

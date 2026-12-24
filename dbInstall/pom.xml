@@ -36,6 +36,13 @@
             <artifactId>installer-framework</artifactId>
             <version>${project.version}</version>
         </dependency>
+        <!-- 只用于测试共享存储探针；版本与 dbserver 一致 -->
+        <dependency>
+            <groupId>org.duckdb</groupId>
+            <artifactId>duckdb_jdbc</artifactId>
+            <version>2.0.1.0</version>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>

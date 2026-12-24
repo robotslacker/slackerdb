@@ -2,6 +2,7 @@ package org.slackerdb.dbinstall.model;
 
 import org.slackerdb.dbinstall.DbType;
 import org.slackerdb.dbinstall.Keys;
+import org.slackerdb.dbinstall.MetaType;
 import org.slackerdb.installer.Messages;
 import org.yaml.snakeyaml.DumperOptions;
 import org.yaml.snakeyaml.LoaderOptions;
@@ -59,6 +60,12 @@ public final class Instance {
     private String discovery;
     /** cluster-lake：在共享元数据库中的 schema（dbserver 的 ducklake_metadata_schema）；null 表示不设置。 */
     private String metadataSchema;
+    /**
+     * cluster-lake：创建时的元数据库类型；null 表示没有记录（支持类型切换之前创建的，元数据库是 PostgreSQL 或 quack）。
+     */
+    private MetaType metadataType;
+    /** cluster-lake + moraine：节点之间元数据服务的端口；其他为 0。 */
+    private int restPort;
 
     /**
      * 按响应文件中的 {@code database.*} 变量生成。
@@ -78,6 +85,12 @@ public final class Instance {
         i.portX = intOr(v.apply(Keys.SERVER_PORTX), 0);
         i.dataDir = i.type.isSingleNode() ? blankToNull(v.apply(Keys.SERVER_DATADIR)) : null;
         if (i.type == DbType.CLUSTER_LAKE) {
+            i.metadataType = SharedSettings.fromVars(v).metaType();
+            if (i.metadataType == MetaType.MORAINE) {
+                i.restPort = intOr(v.apply(Keys.SERVER_REST_PORT), 0);
+            }
+        }
+        if (i.type == DbType.CLUSTER_LAKE && i.metadataType.isService()) {
             // 多个 cluster-lake 库共用一个元数据库：每个库一个 schema，否则它们会挂到同一个 DuckLake catalog
             String inherited = v.apply(Keys.INTERNAL_METADATA_SCHEMA);
             i.metadataSchema = inherited == null ? i.name
@@ -109,6 +122,9 @@ public final class Instance {
     public void toVars(java.util.function.BiConsumer<String, Object> set, Parameters catalog) {
         set.accept(Keys.SERVER_PORT, port);
         set.accept(Keys.SERVER_PORTX, portX);
+        if (restPort > 0) {
+            set.accept(Keys.SERVER_REST_PORT, restPort);
+        }
         set.accept(Keys.SERVER_MEMORY, memoryLimit);
         set.accept(Keys.SERVER_JVM, jvmOpts);
         for (ParamDef p : catalog.all()) {
@@ -136,7 +152,9 @@ public final class Instance {
         i.createdAt = str(m.get("createdAt"));
         // 修复前创建的 cluster-lake 库没有这一项：保持不设置，否则会挂到一个空的新 catalog 上
         i.metadataSchema = str(m.get("metadataSchema"));
+        i.metadataType = MetaType.of(str(m.get("metadataType"))).orElse(null);
         Map<?, ?> server = map(m.get("server"));
+        i.restPort = intOr(server.get("restPort"), 0);
         i.port = intOr(server.get("port"), 0);
         i.portX = intOr(server.get("portX"), 0);
         i.dataDir = str(server.get("dataDir"));
@@ -181,9 +199,15 @@ public final class Instance {
         if (metadataSchema != null) {
             root.put("metadataSchema", metadataSchema);
         }
+        if (metadataType != null) {
+            root.put("metadataType", metadataType.value());
+        }
         Map<String, Object> server = new LinkedHashMap<>();
         server.put("port", port);
         server.put("portX", portX);
+        if (restPort > 0) {
+            server.put("restPort", restPort);
+        }
         if (dataDir != null) {
             server.put("dataDir", dataDir);
         }
@@ -212,13 +236,29 @@ public final class Instance {
     }
 
     public boolean sameDefinition(Instance other) {
-        return other != null && definition().equals(other.definition());
+        if (other == null) {
+            return false;
+        }
+        Map<String, Object> a = definition();
+        Map<String, Object> b = other.definition();
+        if (other.type == type && other.sameMetadataType(metadataType) && sameMetadataType(other.metadataType)) {
+            // 一方没有记录类型（旧版本创建）时不算不同
+            a.remove("metadataType");
+            b.remove("metadataType");
+        }
+        return a.equals(b);
     }
 
-    /** 本实例在节点上占用的 TCP 端口（server、server 管理口、proxy、proxy 管理口；0 表示随机，不计入）。 */
+    /** 这个库的元数据库是否为 {@code t} 类型；没有记录时 PostgreSQL 和 quack 都算。单机类型的库总是 true。 */
+    public boolean sameMetadataType(MetaType t) {
+        return type != DbType.CLUSTER_LAKE || metadataType == t
+                || metadataType == null && t.isService() || t == null && metadataType.isService();
+    }
+
+    /** 本实例在节点上占用的 TCP 端口（server、server 管理口、元数据服务、proxy、proxy 管理口；0 表示随机，不计入）。 */
     public java.util.List<Integer> ports() {
         java.util.List<Integer> out = new java.util.ArrayList<>();
-        for (int p : new int[]{port, portX, proxyEnabled ? proxyPort : 0, proxyEnabled ? proxyPortX : 0}) {
+        for (int p : new int[]{port, portX, restPort, proxyEnabled ? proxyPort : 0, proxyEnabled ? proxyPortX : 0}) {
             if (p > 0) {
                 out.add(p);
             }
@@ -331,6 +371,14 @@ public final class Instance {
         return proxyJvmOpts;
     }
 
+    public MetaType metadataType() {
+        return metadataType;
+    }
+
+    public int restPort() {
+        return restPort;
+    }
+
     public String metadataSchema() {
         return metadataSchema;
     }
@@ -346,6 +394,9 @@ public final class Instance {
         Instance i = parse(render());
         i.port = changed.port;
         i.portX = changed.portX;
+        if (metadataType == MetaType.MORAINE && changed.restPort > 0) {
+            i.restPort = changed.restPort;
+        }
         i.memoryLimit = changed.memoryLimit;
         i.jvmOpts = changed.jvmOpts;
         i.params.clear();

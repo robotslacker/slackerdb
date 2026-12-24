@@ -332,7 +332,7 @@ public final class Engine {
         Map<String, Object> vars = new ConcurrentHashMap<>();
         StepContext ctx = new StepContext(runtime, spec, target, log, journal, script, vars,
                 () -> options.abort().requested());
-        String installDir = TargetPaths.normalize(spec.getDeployment().getInstallDir());
+        String installDir = TargetPaths.normalize(spec.getDeployment().installDirOf(node));
         journal.protectAll(readDataPaths(target, installDir));
 
         List<Step> steps = plan.stepsFor(node);
@@ -341,7 +341,7 @@ public final class Engine {
         boolean aborted = false;
         for (int i = 0; i < steps.size(); i++) {
             Step s = steps.get(i);
-            String desc = describe(s, pctx);
+            String desc = describe(s, pctx.forNode(node));
             if (options.abort().requested()) {
                 aborted = true;
                 failure = I18n.t("common.aborted");

@@ -6,7 +6,7 @@ Web 向导 / Web wizard:
     then open the URL it prints / 打开输出的地址
 
 终端安装 / Unattended:
-    ./install.sh -f samples/install-local.yaml
+    ./install.sh -f samples/install-standalone.yaml
     ./install.sh -f my.yaml --dry-run      仅检查与预览 / check and preview only
     ./install.sh --print-sample > my.yaml  生成完整的示例 / full sample with every field
     删库、移除节点需要确认，终端执行时加 --yes / dropDatabase and removeNodes ask for confirmation: add --yes

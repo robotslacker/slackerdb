@@ -14,6 +14,9 @@ public interface Host {
 
     boolean isLocal();
 
+    /** 程序目录：节点自己的（{@link Node#dir()}），没有时是 {@code install.dir}。 */
+    String installDir();
+
     /** 平台标识，如 {@code linux-x64}、{@code windows-x64}。 */
     String platform();
 
@@ -56,6 +59,9 @@ public interface Host {
 
     /** 本机是否已有进程监听这个 TCP 端口。 */
     boolean isPortInUse(int port);
+
+    /** 从这台机器上连接 {@code host:port}（TCP，最多等 5 秒）：能连上返回 null，否则返回原因。节点上没有可用的工具时不误报，返回 null。 */
+    String connectError(String host, int port);
 
     boolean commandExists(String command);
 

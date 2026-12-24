@@ -3,11 +3,14 @@ package org.slackerdb.installer;
 import org.slackerdb.installer.internal.i18n.I18n;
 import org.slackerdb.installer.internal.flow.PageFlow;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * 所有页面的基类。产品继承某个默认页面（{@link WelcomePage}、{@link SelectSoftwareTargetPage} ……），
@@ -292,6 +295,19 @@ public abstract class InstallerPage {
         return add("section." + fields.size(), title, Field.Type.SECTION);
     }
 
+    /** 节点列表：逐个添加，每个节点有自己的操作系统、登录方式和程序目录，见 {@link Node}。 */
+    protected final Field addNodesField(String key, String label) {
+        return add(key, label, Field.Type.NODES);
+    }
+
+    /**
+     * 按钮，如“测试连接”：点击后在后台执行 {@code handler}，返回的消息显示在本页（{@link Result#info} 为普通提示）。
+     * 只读操作，不要修改目标机。终端模式没有按钮，必须做的检查请放在 {@link #validate()} 或系统检查里。
+     */
+    protected final Field addButton(String label, java.util.function.Supplier<Result> handler) {
+        return add("button." + fields.size(), label, Field.Type.BUTTON).handler(handler);
+    }
+
     private Field add(String key, String label, Field.Type type) {
         Field f = new Field(key, label != null ? label : I18n.t(key + ".label"), type);
         if (I18n.has(key + ".help")) {
@@ -361,13 +377,46 @@ public abstract class InstallerPage {
         return flow.product().version();
     }
 
-    /** 集群模式（通过 SSH 安装到多个节点：Linux 或 Windows 10+）。 */
+    /** 集群部署（{@code install.mode: cluster}）。单机部署也可以有多个节点，见 {@link #getNodes()}。 */
     protected final boolean isCluster() {
         return flow.isCluster();
     }
 
+    /** 要安装的节点（{@code install.nodes}）；没有节点页或没有填写时只有本机（{@code local}）。集群没有填写时为空。 */
+    protected final List<String> getNodes() {
+        return flow.nodes();
+    }
+
+    /** 节点列表字段的值（每一项是节点自己写的设置）。 */
+    protected final List<Node> getNodeList(String key) {
+        return vars().getNodeList(key);
+    }
+
+    /** 某个节点是 Windows：已连接的看实际平台，否则看节点上选择的操作系统。不会触发连接。 */
+    protected final boolean isWindows(String node) {
+        return flow.isWindows(node);
+    }
+
+    /** 安装包里装到 {@code platform}（如 {@code linux-x64}）节点上的文件：相对安装目录的路径。没有安装包时为空。 */
+    protected final Set<String> packageFiles(String platform) {
+        return flow.runtime().payload().fileSizes(platform).keySet();
+    }
+
+    /** 运行安装程序的机器的平台标识，如 {@code linux-x64}。 */
+    protected final String localPlatform() {
+        return flow.localPlatform().id();
+    }
+
     /**
-     * 目标机是 Windows：本机模式看本机；集群模式要求已连接的节点全部是 Windows（节点还没连接时为 false）。
+     * 把安装包里 {@code platform} 平台的部分文件解压到本机的 {@code dir}（保持相对路径），供页面在安装之前使用，
+     * 例如用包里的客户端测试连接。
+     */
+    protected final void extractPackageFiles(String platform, Predicate<String> filter, Path dir) {
+        flow.runtime().payload().extract(platform, filter, dir);
+    }
+
+    /**
+     * 目标机是 Windows：只装本机时看本机；否则要求已连接的节点全部是 Windows（节点还没连接时为 false）。
      * 安装动作里要按节点判断时用 {@link ActionContext#isWindows()}。
      */
     protected final boolean isWindows() {
@@ -379,7 +428,7 @@ public abstract class InstallerPage {
         return flow.headless();
     }
 
-    /** 第一台目标机（本机模式下就是本机）。需要时才连接，连接失败抛出异常。 */
+    /** 第一台目标机（只装本机时就是本机）。需要时才连接，连接失败抛出异常。 */
     protected final Host host() {
         return flow.hosts().getFirst();
     }
@@ -390,7 +439,7 @@ public abstract class InstallerPage {
     }
 
     /**
-     * 在每台目标机上执行一项检查并汇总：任一台 ERROR 即 ERROR；集群模式下消息前加节点名。
+     * 在每台目标机上执行一项检查并汇总：任一台 ERROR 即 ERROR；有其他节点时消息前加节点名。
      * 连接失败也算 ERROR。
      */
     protected final Result onEachHost(Function<Host, Result> check) {

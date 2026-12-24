@@ -38,7 +38,7 @@ public final class ConfFiles {
             }
             case CLUSTER_LAKE -> {
                 m.put("data_dir", ":ducklake:");
-                m.put("ducklake_meta", shared.ducklakeMeta());
+                m.put("ducklake_meta", shared.ducklakeMeta(i.name(), i.restPort()));
                 m.put("ducklake_path", shared.ducklakePath(i.name()));
                 if (i.metadataSchema() != null) {
                     // 共用一个元数据库的各个库各用一个 schema（dbserver 的系统 lake 随之用 slackerdb_sys_<schema>）

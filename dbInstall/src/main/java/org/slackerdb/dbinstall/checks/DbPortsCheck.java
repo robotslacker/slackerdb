@@ -45,7 +45,7 @@ public class DbPortsCheck extends SystemCheck {
         if (!Targets.includes(op, k -> list(getString(k)), host.name())) {
             return Result.ok();
         }
-        Inventory inv = Inventory.read(host, getString(Keys.DIR));
+        Inventory inv = Inventory.read(host, host.installDir());
         for (Instance want : wanted) {
             Instance have = inv.get(want.name());
             if (op == Operation.ALTER_DATABASE) {

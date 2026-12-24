@@ -69,6 +69,8 @@ public final class InstallerTester {
     private final Map<String, TempDirTarget> targets = new LinkedHashMap<>();
     private final Set<String> unreachable = new HashSet<>();
     private final Map<String, Platform> nodePlatforms = new HashMap<>();
+    private final Map<String, java.util.Optional<org.slackerdb.installer.internal.response.SshSpec>> logins =
+            new java.util.concurrent.ConcurrentHashMap<>();
     private boolean yes = true;
 
     private InstallerTester(Class<? extends InstallerApp> appClass, Path root) {
@@ -174,7 +176,7 @@ public final class InstallerTester {
 
     /** 某个节点的 {@link Host}（单测页面的 checkXxx 方法用）。 */
     public Host host(String node) {
-        return new HostImpl(target(node));
+        return new HostImpl(target(node), () -> null);
     }
 
     public Path root() {
@@ -196,8 +198,14 @@ public final class InstallerTester {
             if (unreachable.contains(node)) {
                 throw new TargetException(I18n.t("test.connectionRefused", node));
             }
+            logins.put(node, java.util.Optional.ofNullable(deployment.sshOf(node)));
             return target(node);
         };
+    }
+
+    /** 最近一次连接某个节点时使用的登录；没有连接过或不走 SSH 时为 null。 */
+    public org.slackerdb.installer.internal.response.SshSpec login(String node) {
+        return logins.getOrDefault(node, java.util.Optional.empty()).orElse(null);
     }
 
     public String expand(String yaml) {

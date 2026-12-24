@@ -45,7 +45,8 @@ public class ProxyPage extends FormPage {
         }
         Integer p = getInt(Keys.PROXY_PORT);
         Integer px = getInt(Keys.PROXY_PORTX);
-        List<Integer> server = java.util.Arrays.asList(getInt(Keys.SERVER_PORT), getInt(Keys.SERVER_PORTX));
+        List<Integer> server = java.util.Arrays.asList(getInt(Keys.SERVER_PORT), getInt(Keys.SERVER_PORTX),
+                DbServerPage.usesRestPort(vars()) ? getInt(Keys.SERVER_REST_PORT) : null);
         if (Objects.equals(p, px) || server.contains(p)) {
             return Result.error(Keys.PROXY_PORT, msg("page.proxy.portClash"));
         }

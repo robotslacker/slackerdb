@@ -95,8 +95,18 @@ class PageFlowTest {
         assertTrue(flow.next());
         assertEquals("部署方式", flow.currentPage().getTitle());
         assertTrue(flow.next());
-        assertEquals("程序目录", flow.currentPage().getTitle(), "本机模式跳过节点页");
-        assertFalse(flow.visiblePages().stream().anyMatch(p -> p instanceof NodesPage));
+        assertInstanceOf(NodesPage.class, flow.currentPage(), "单机也可以选节点");
+        assertEquals(java.util.List.of("local"), flow.nodes(), "缺省只有本机");
+        assertEquals(java.util.List.of(NodesPage.NODES), visibleFields(), "只有本机时不需要 SSH 登录");
+        flow.vars().set(NodesPage.NODES, java.util.List.of("local", "n1"));
+        assertEquals(java.util.List.of(NodesPage.NODES), visibleFields(), "登录填在每个节点里");
+        flow.vars().set(NodesPage.SSH_USER, "ops");
+        assertTrue(visibleFields().contains(NodesPage.SSH_USER), "响应文件写了共用登录时才显示");
+        assertEquals("ops", flow.nodeList().get(1).user());
+        flow.vars().set(NodesPage.SSH_USER, null);
+        flow.vars().set(NodesPage.NODES, java.util.List.of("local"));
+        assertTrue(flow.next());
+        assertEquals("程序目录", flow.currentPage().getTitle());
 
         flow.vars().set("install.dir", root("demo"));
         assertTrue(flow.next());
@@ -138,6 +148,11 @@ class PageFlowTest {
         assertTrue(Files.exists(Path.of(root("demo/bin/demo"))));
     }
 
+    private java.util.List<String> visibleFields() {
+        return flow.currentPage().getFields().stream().filter(f -> f.isValue() && f.isVisible(flow.vars()))
+                .map(org.slackerdb.installer.Field::getKey).toList();
+    }
+
     @Test
     void switchingLanguageRecreatesPagesAndKeepsValues() {
         assertTrue(flow.next());
@@ -158,6 +173,7 @@ class PageFlowTest {
         assertTrue(flow.visited(0));
         assertEquals("Welcome", flow.pages().getFirst().getTitle());
 
+        assertTrue(flow.next());
         assertTrue(flow.next());
         assertTrue(flow.next());
         assertTrue(flow.next());

@@ -3,7 +3,7 @@
 
 dbInstall is the SlackerDB offline installer. The same program does the first installation and every management task afterwards: adding and removing cluster nodes, and creating, dropping and altering databases. It runs as a web wizard, or unattended in a terminal from a response file (YAML).
 
-The package ships its own JDK and the DuckDB offline extensions (httpfs, ducklake, postgres_scanner, autocomplete). Target machines need no internet access and no preinstalled Java.
+The package ships its own JDK and the DuckDB offline extensions. Target machines need no internet access and no preinstalled Java.
 
 The installer checks the environment first and changes the system only after every check passes. If any step fails, everything it created on that node in this run is undone automatically. No operation ever deletes data in data directories, shared storage or the metadata database.
 
@@ -13,12 +13,14 @@ The installer checks the environment first and changes the system only after eve
 |===
 | Mode | Description
 
-| Local (`local`)
-| Installs on the machine running the installer. Linux and Windows.
+| Standalone (`standalone`)
+| Deploys the software only, without shared storage. By default it installs on the machine running the installer (node `local`); it can install on other machines as well, or only on others when `local` is removed. The nodes are independent of each other.
 
 | Cluster (`cluster`)
-| Installs on several Linux or Windows 10+ nodes over SSH. Every node gets the same components in the same directory.
+| The nodes share storage and a DuckLake metadata database and can run `cluster-lake` databases.
 |===
+
+Both modes work with one or more nodes. Nodes are added one by one, each with its own operating system, login and program directory (see <<dbinstall-nodes>>); the installed components are the same.
 
 Each node can host several *database instances*. Each instance has its own dbserver service and an optional dbproxy service, with their own ports. There are three instance types:
 
@@ -33,20 +35,21 @@ Each node can host several *database instances*. Each instance has its own dbser
 | A local DuckLake: metadata in `<data directory>/<name>.ducklake`, data files in `<data directory>/<name>_lake/`. One node only.
 
 | `cluster-lake`
-| DuckLake on shared storage: data in `<shared storage path>/<name>/`, metadata in an external PostgreSQL or quack. Can run on several nodes, each reading and writing directly (see <<cluster-direct>>). Cluster deployments only.
+| DuckLake on shared storage: data in `<shared storage path>/<name>/`, metadata in the metadata database chosen in <<dbinstall-metadata>>. Can run on several nodes. Cluster deployments only.
 |===
 
-NOTE: Clusters deployed by the installer use the "every node reads and writes directly" mode, so the metadata database must be PostgreSQL or quack. The installer cannot deploy moraine clusters (<<cluster-moraine>>) yet; configure those by hand as described in <<cluster-chapter>>.
+NOTE: The default metadata database is moraine: it needs no separate database service, and an elected leader commits the writes (see <<cluster-moraine>>). With PostgreSQL and Quack every node reads and writes directly (see <<cluster-direct>>). <<cluster-chapter>> compares the two.
 
 === Prerequisites
 
 * *Operating system*: Linux x86-64 / aarch64 (glibc 2.28 or later), or Windows 10 / 11 / Server 2019 or later, x86-64.
 * *User*: root is not required. Without root (or passwordless sudo), commands that need privileges, such as registering services, are written to a root script; at the end the installer asks you to run it as root.
-* *Cluster deployments*:
-** The machine running the installer can log in to every node over SSH with a password or a key (optionally with a passphrase). Host fingerprints are not checked, so use it on a trusted network. In a response file, give the password as `${env:NAME}` (`install.ssh.password`, `install.ssh.keyPassphrase`); saved response files never contain it in plain text.
-** All nodes have the same platform (all Linux x86-64, all Linux aarch64 or all Windows x86-64), and the package carries that platform's payload (see `--targets` in <<dbinstall-release-chapter>>).
+* *Nodes other than this machine*:
+** The machine running the installer can log in to every node over SSH with a password or a key (optionally with a passphrase). Host fingerprints are not checked, so use it on a trusted network. In a response file, give the password as `${env:NAME}`; saved response files never contain it in plain text.
+** The package must carry the programs for the platform of every node (`--targets` when it was built). Nodes may have different platforms, for example Linux and Windows together.
 ** Windows nodes: enable OpenSSH Server (the `sshd` service) and log in with an administrator account; `tar.exe` ships with the system. Windows Firewall blocks inbound connections by default, so open the dbserver, dbproxy and dbdesk ports and multicast. Give a shared file system as a UNC path (`\\server\share\dir`): the services run as LocalSystem and cannot see mapped drive letters, so grant every node's computer account (`DOMAIN\NODE$`) read/write access to the share.
-** You provide the shared storage (S3 or S3-compatible object storage, or a shared file system mounted at the same path on every node) and the DuckLake metadata database (PostgreSQL or quack). The installer only writes configuration; during installation it really reads and writes them once on every node to verify them.
+* *Cluster deployments*:
+** You provide the shared storage: S3 or S3-compatible object storage, or a shared file system mounted at the same path on every node (a mix of Linux and Windows nodes needs S3). A PostgreSQL or Quack metadata database must exist beforehand as well. The installer only writes configuration; during installation it really reads and writes them once on every node to verify them.
 ** Multicast is allowed between nodes: dbproxy discovers its backends by multicast.
 
 These checks run before anything is changed (errors must be fixed; warnings let you continue, see <<dbinstall-checks>>):
@@ -146,19 +149,21 @@ IMPORTANT: For management operations, use the response file of the original inst
 
 === Installing
 
-==== Local installation
+==== Standalone installation
 
 [source,yaml]
 ----
 operation: install
 install:
-  mode: local
+  mode: standalone
   dir: /opt/slackerdb
   components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
 console:
   port: 8080
   jvmOpts: "-Xms1g -Xmx1g"
 ----
+
+Without `install.nodes`, only this machine is installed. The former `mode: local` still works and means `standalone`.
 
 Components for `install.components`:
 
@@ -178,11 +183,48 @@ With `dbdesk` selected, the installer registers the service `slackerdb-desk` on 
 
 The installed `bin/` scripts prefer the `jdk/` in the installation directory, so `JAVA_HOME` is not needed (`SLACKERDB_JAVA_HOME`, when set, takes precedence).
 
-==== Cluster installation
+[[dbinstall-nodes]]
+==== Nodes
+
+On the Nodes page of the web wizard, add nodes one by one with "Add node", in both modes. `local` is the machine running the installer; remove it if you do not want to install there. Everything except the host name defaults to the settings of the previous node. If there are other nodes, Next (or "Test connection") logs in to each of them and checks it. In a response file:
 
 [source,yaml]
 ----
-operation: install
+install:
+  mode: standalone
+  nodes:
+    - local                        # this machine
+    - host: 10.0.0.11
+      os: linux                    # linux | windows
+      port: 22
+      user: slacker
+      keyFile: ~/.ssh/id_ed25519   # or password
+      dir: /opt/slackerdb
+    - host: 10.0.0.12
+      os: linux
+      user: slacker
+      password: ${env:NODE2_PASSWORD}
+      dir: /data/slackerdb
+  components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
+----
+
+[cols="1,1,3",options="header"]
+|===
+| Field | Default | Description
+
+| `host` | | Host name or IP, required
+| `os` | | `linux` or `windows`. When given, it is compared with what is detected after connecting; a mismatch is an error
+| `port` | 22 | SSH port
+| `user` | Current user | Login user. On Linux the services also run as this user; use an administrator account on Windows
+| `password` | | Login password; write it as `${env:NAME}`
+| `keyFile` / `keyPassphrase` | | Private key file (a path on the machine running the installer) and its passphrase. Without a password and key, `~/.ssh/id_ed25519`, `id_ecdsa` and `id_rsa` are tried in turn
+| `dir` | `install.dir` | Program directory on this node
+|===
+
+When all nodes share the same login and directory there is a short form; settings given on a node take precedence:
+
+[source,yaml]
+----
 install:
   mode: cluster
   nodes: [10.0.0.11, 10.0.0.12]
@@ -191,6 +233,27 @@ install:
     port: 22
     keyFile: ~/.ssh/id_ed25519
   dir: /opt/slackerdb
+----
+
+==== Cluster installation
+
+[source,yaml]
+----
+operation: install
+install:
+  mode: cluster
+  nodes:
+    - host: 10.0.0.11
+      os: linux                    # linux | windows
+      port: 22
+      user: slacker
+      keyFile: ~/.ssh/id_ed25519   # or password
+      dir: /opt/slackerdb
+    - host: 10.0.0.12
+      os: linux
+      user: slacker
+      password: ${env:NODE2_PASSWORD}
+      dir: /data/slackerdb
   components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
 shared:
   storage:
@@ -201,8 +264,7 @@ shared:
     accessKey: ${env:S3_ACCESS_KEY}
     secretKey: ${env:S3_SECRET_KEY}
   metadata:
-    url: "postgres:dbname=lake host=10.0.0.60 port=5432?user=slackerdb"
-    password: ${env:LAKE_META_PASSWORD}
+    type: moraine                  # moraine | postgres | quack | sqlite | duckdb
 console:
   port: 8080
 ----
@@ -218,21 +280,74 @@ The `shared` section:
 | `storage.endpoint` | Leave empty for AWS S3; for MinIO and the like, `http(s)://host:port`
 | `storage.region` | S3 region
 | `storage.accessKey` / `storage.secretKey` | S3 keys; give both
-| `metadata.url` | PostgreSQL: `postgres:dbname=<db> host=<host> port=5432?user=<user>`; quack: `quack:<host>:<port>`. Do not put the password in the URL
-| `metadata.password` | Metadata database password (the token for quack)
+| `metadata.*` | The DuckLake metadata database, see <<dbinstall-metadata>>
 |===
-
-All `cluster-lake` databases share this metadata database; each uses a schema named after the database (`ducklake_metadata_schema` in `dbserver.conf`), and dbserver's system lake uses `slackerdb_sys_<name>`, so they do not interfere. The metadata database user needs permission to create schemas.
 
 During installation, every node runs a probe with the installed JDK, DuckDB and offline extensions: it attaches the metadata database and writes and reads back a probe file on the shared storage. A node that fails is rolled back, with DuckDB's error message. Probe files stay in `<storage.path>/_install_probe/`; you can delete them by hand.
 
 With a shared file system, the finish page also checks that every node can see the probe files the others wrote. If not, it only warns (nothing is rolled back). That usually means the nodes did not mount the same file system; fix it before creating cluster-lake databases.
 
+[[dbinstall-metadata]]
+==== DuckLake metadata database
+
+All `cluster-lake` databases share the settings in `shared.metadata`; `type` selects the kind:
+
+[cols="1,3,2",options="header"]
+|===
+| `type` | Description | Fields
+
+| `moraine` (default)
+| Metadata is stored directly on the shared storage; no database service is needed. The nodes elect a leader that commits writes, and the others reach it through its metadata service port (`database.server.restPort`)
+| `path`, `restToken`, both optional
+
+| `postgres`
+| An existing PostgreSQL; every node reads and writes directly
+| `url`, `password`
+
+| `quack`
+| An existing Quack service; every node reads and writes directly
+| `url`, `password` (the token)
+
+| `sqlite`, `duckdb`
+| A file on the node; only for a cluster of one node
+| `path`
+|===
+
+[cols="1,4",options="header"]
+|===
+| Field | Description
+
+| `url` | PostgreSQL: `postgres:dbname=<db> host=<host> port=5432?user=<user>`; Quack: `quack:<host>:<port>`. Do not put the password in the URL
+| `password` | The PostgreSQL password or the Quack token
+| `path` | SQLite, DuckDB: directory on the node for the metadata files; each database uses `<name>/` in it. moraine: root path of the metadata, `<storage.path>/_moraine/` by default
+| `restToken` | The moraine leader uses it to authenticate the other nodes
+|===
+
+For example, with PostgreSQL:
+
+[source,yaml]
+----
+shared:
+  metadata:
+    type: postgres
+    url: "postgres:dbname=lake host=10.0.0.60 port=5432?user=slackerdb"
+    password: ${env:LAKE_META_PASSWORD}
+----
+
+* PostgreSQL and Quack: each database uses a schema named after it (`ducklake_metadata_schema` in `dbserver.conf`), and dbserver's system lake uses `slackerdb_sys_<name>`, so they do not interfere. The metadata database user needs permission to create schemas.
+* moraine on a shared file system (`storage.type: fs`) works with one node only; use S3 for several nodes.
+* The package must contain the DuckDB extensions of the chosen type; the installer tells you if it does not. Windows packages may come without moraine, so the default is `postgres` when there are Windows nodes.
+* In a response file with a `url` but no `type`, the type follows from the `url`.
+* The metadata type of an existing database cannot be changed.
+
+*Test connection*: for every type except moraine, this page of the web wizard has a "Test connection" button. PostgreSQL and Quack: it checks that every node can reach the port, then really logs in once from the machine running the installer, using the DuckDB in the package. SQLite and DuckDB: it checks that the directory on the node is writable.
+
 [[dbinstall-secrets]]
 ==== Secrets
 
-The S3 keys and the metadata password are password fields:
+The S3 keys and the metadata password and token are password fields:
 
+* Login passwords and key passphrases of the nodes are treated the same way.
 * In a response file they can be written as `${env:NAME}`; export the variables before running.
 * Response files saved by the installer (the wizard's "Save response file", and `.new.yaml` after adding or removing nodes) *never* contain the plaintext. When such a file is loaded, the missing secrets must be supplied again, as plaintext or as `${env:NAME}`.
 * On the nodes, `dbserver.conf` (which contains the password) and the service environment file `service/<service>.env` (which contains the S3 credentials) have mode 600. S3 credentials are not written into the systemd unit (units live in `/etc/systemd/system/` and are world-readable).
@@ -245,7 +360,7 @@ The S3 keys and the metadata password are password fields:
 ----
 operation: createDatabase
 install:                           # as for the installation
-  mode: local
+  mode: standalone
   dir: /opt/slackerdb
   components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
 database:
@@ -273,9 +388,10 @@ For a cluster, use the `install` section of the cluster installation, include th
 
 | `name` | | Database name: starts with a lowercase letter, only lowercase letters, digits and underscores, at most 63 characters (49 for `cluster-lake`). Reserved names such as `memory`, `sys`, `system`, `temp`, and names starting with `slackerdb_sys`, are rejected
 | `type` | `standalone` | Instance type, see the table at the start of <<dbinstall-chapter>>
-| `nodes` | All nodes | Which nodes run it. `standalone` and `standalone-lake` need exactly one node
+| `nodes` | All nodes | Which nodes run it (host names). With several nodes, `standalone` and `standalone-lake` need exactly one
 | `server.port` | 4309 | dbserver port (`port`)
 | `server.portX` | 4310 | dbserver management port (`port_x`, HTTP management and data service)
+| `server.restPort` | 4311 | moraine metadata: the leader serves the metadata to the other nodes on this port, which must be reachable between nodes. One port per database
 | `server.dataDir` | `/var/lib/slackerdb` (Windows: `C:\slackerdb-data`) | Data directory of the single-node types; existing content is kept
 | `server.memoryLimit` | DuckDB default | DuckDB `memory_limit`, such as `8G`, `512M` or `60%`
 | `server.jvmOpts` | `-Xms4g -Xmx4g` | dbserver JVM options: space-separated options starting with `-`, no quotes
@@ -319,7 +435,7 @@ After creation the services start in the order server, proxy, and the database i
 ----
 operation: alterDatabase
 install:
-  mode: local
+  mode: standalone
   dir: /opt/slackerdb
   components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
 database:
@@ -343,7 +459,7 @@ database:
 ----
 operation: dropDatabase
 install:
-  mode: local
+  mode: standalone
   dir: /opt/slackerdb
   components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
 database:
@@ -355,7 +471,7 @@ Stops and unregisters the database's services, moves `databases/<name>/` to `dat
 
 Dropping asks for confirmation: the web wizard shows a dialog; in the terminal add `--yes`.
 
-=== Adding and removing cluster nodes
+=== Adding and removing nodes
 
 ==== Adding nodes
 
@@ -364,20 +480,21 @@ Dropping asks for confirmation: the web wizard shows a dialog; in the terminal a
 operation: addNodes
 install:
   mode: cluster
-  nodes: [10.0.0.11, 10.0.0.12]    # existing nodes
-  ssh:
-    user: slacker
-    keyFile: ~/.ssh/id_ed25519
-  dir: /opt/slackerdb
+  # nodes etc. as for the installation: the existing nodes
   components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
 shared:
   # as for the installation
 cluster:
-  addNodes: [10.0.0.13]            # new nodes
+  addNodes:                        # the new nodes, each with its own settings
+    - host: 10.0.0.13
+      os: linux
+      user: slacker
+      keyFile: ~/.ssh/id_ed25519
+      dir: /opt/slackerdb
   referenceNode: 10.0.0.11         # read database definitions from this node; defaults to the first node
 ----
 
-New nodes use the same SSH user, key, installation directory and components as the existing ones. The installer installs the program on them, verifies shared storage, recreates every `cluster-lake` database defined on the reference node and starts the services. Single-node databases belong to their original node and are not recreated.
+New nodes get the same components as the existing ones. The installer installs the program on them, verifies shared storage, recreates every `cluster-lake` database defined on the reference node and starts the services. Single-node databases belong to their original node and are not recreated.
 
 On success it writes `<name>.new.yaml`, with the new nodes in `install.nodes`.
 
@@ -388,11 +505,10 @@ On success it writes `<name>.new.yaml`, with the new nodes in `install.nodes`.
 operation: removeNodes
 install:
   mode: cluster
-  nodes: [10.0.0.11, 10.0.0.12, 10.0.0.13]
-  ssh:
-    user: slacker
-    keyFile: ~/.ssh/id_ed25519
-  dir: /opt/slackerdb
+  nodes:                           # as for the installation; other settings of each node omitted here
+    - host: 10.0.0.11
+    - host: 10.0.0.12
+    - host: 10.0.0.13
   components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
 cluster:
   removeNodes: [10.0.0.13]
@@ -416,14 +532,14 @@ Without root, the commands that unregister the services go to the root script an
 ./install.sh --uninstall --install-dir /opt/slackerdb --yes                 # uninstall, keep data directories
 ./install.sh --uninstall --install-dir /opt/slackerdb --remove-data --yes   # also delete data directories
 ./install.sh --uninstall --install-dir /opt/slackerdb                       # without --yes: list the plan, change nothing
-./install.sh --uninstall -f install-cluster.yaml --yes                      # cluster: uninstall on every node, using the install response file
+./install.sh --uninstall -f install-cluster.yaml --yes                      # several nodes: uninstall on every node, using the install response file
 ----
 
 Uninstalling stops and unregisters every service registered by the installer (including each database's services), handles the data directories, and deletes the installation directory. Only directories with the installation marker are touched. Data directories are kept unless `--remove-data` is given. 
 
-To uninstall a cluster, pass the install response file (or a saved one): the installer takes the nodes, SSH login and installation directory from it, connects to every node and uninstalls on each. If any node cannot be reached, nothing is done. Database services are unregistered too; data on the shared storage and in the DuckLake metadata database is left alone, so clean it up yourself if needed. To take away only some nodes, use `removeNodes`.
+To uninstall nodes other than this machine, pass the install response file (or a saved one): the installer takes the login and installation directory of each node from it, connects to every node and uninstalls on each. If any node cannot be reached, nothing is done. Database services are unregistered too; data on the shared storage and in the DuckLake metadata database is left alone, so clean it up yourself if needed. To take away only some nodes, use `removeNodes`.
 
-You can also uninstall from the web wizard: click Uninstall… at the bottom of the welcome page, fill in the installation directory, nodes and SSH login from a response file (or by hand), then run a dry run before Uninstall. With "Also delete data directories" ticked, you must type the installation directory to confirm.
+You can also uninstall from the web wizard: click Uninstall… at the bottom of the welcome page, fill in the installation directory and nodes from a response file (or by hand), then run a dry run before Uninstall. With "Also delete data directories" ticked, you must type the installation directory to confirm.
 
 [[dbinstall-checks]]
 === Waiving warnings
@@ -439,17 +555,10 @@ checks:
 
 === Known limitations
 
-* All cluster nodes have the same platform; Linux and Windows cannot be mixed. Cluster installs on Windows nodes have not yet been verified on real machines, and registering and starting WinSW services has not yet been fully verified in a real Windows service manager.
+* Cluster installs on Windows nodes, and on a mix of Linux and Windows nodes, have not yet been verified on real machines, and registering and starting WinSW services has not yet been fully verified in a real Windows service manager.
 * On Windows nodes the shared storage probe runs as the SSH user while the services run as LocalSystem, so a passing probe does not guarantee the services can reach a shared file system. Check that the share grants access to every node's computer account.
-* moraine clusters cannot be deployed; see the note at the start of this chapter.
 * S3 supports only the settings DuckDB reads from environment variables (`AWS_*`, `DUCKDB_S3_ENDPOINT`, `DUCKDB_S3_USE_SSL`); other options such as `url_style` cannot be set.
 * dbproxy discovers backends by multicast, so multicast must be allowed between nodes.
 * The memory and disk checks use fixed thresholds (8 GB memory, warning only; 2 GB disk) rather than the databases' memory settings.
 * Clock synchronization between nodes is not checked; set up NTP yourself.
 * Cross-node visibility of a shared file system is only reported on the finish page and never rolled back.
-
-=== Building the installer package
-
-How release builders prepare the JDK, the DuckDB offline extensions and WinSW, and build the package, is described in <<dbinstall-release-chapter>>.
-
-For development, tests and code structure, see `dbInstall/README.md` in the source tree; the design is in `docs/DBINSTALL-DESIGN.md`.

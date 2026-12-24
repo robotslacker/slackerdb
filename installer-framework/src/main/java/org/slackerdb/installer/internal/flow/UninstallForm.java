@@ -1,51 +1,44 @@
 package org.slackerdb.installer.internal.flow;
 
-import org.slackerdb.installer.DeploymentModePage;
+import org.slackerdb.installer.Node;
+import org.slackerdb.installer.NodesPage;
 import org.slackerdb.installer.internal.InstallerRuntime;
 import org.slackerdb.installer.internal.engine.UninstallSpec;
 import org.slackerdb.installer.internal.i18n.I18n;
 import org.slackerdb.installer.internal.response.DeploymentSpec;
 import org.slackerdb.installer.internal.response.EnvRefs;
 import org.slackerdb.installer.internal.response.Mode;
-import org.slackerdb.installer.internal.response.SshSpec;
 
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 卸载要填的内容：部署模式、程序目录、（集群时）节点与 SSH 登录、是否删除数据。
+ * 卸载要填的内容：只卸载本机还是按节点列表、程序目录、节点与 SSH 登录、是否删除数据。
  *
  * <p>终端的 {@code --uninstall -f} 和 Web 向导的卸载页都用它：从安装变量（加载的响应文件或向导里填的值）
  * 取初值，再换算成 {@link UninstallSpec}。口令可以写成 {@code ${env:变量名}}，换算时才展开。</p>
  */
 public final class UninstallForm {
 
+    /** 按节点列表卸载（单机部署到多个节点，或集群）；否则只卸载本机。 */
     private boolean cluster;
     private boolean clusterAllowed;
     private String dir = "";
-    private List<String> nodes = new ArrayList<>();
-    private String user = "";
-    private int port = 22;
-    private String keyFile = "";
-    private String password = "";
-    private String passphrase = "";
+    /** 口令保留原样：{@code ${env:变量名}} 到换算时才展开，界面上也不显示展开后的值。 */
+    private List<Node> nodes = new ArrayList<>();
     private boolean removeData;
 
     /** 由当前的安装变量得到初值。 */
     public static UninstallForm from(PageFlow flow) {
         VariableStore v = flow.vars();
         UninstallForm f = new UninstallForm();
-        f.clusterAllowed = flow.page(DeploymentModePage.class) != null;
-        f.cluster = flow.isCluster();
+        f.clusterAllowed = flow.page(NodesPage.class) != null;
+        f.cluster = !flow.localOnly();
         f.dir = text(v.raw(PageFlow.DIR));
-        f.nodes = new ArrayList<>(v.getList(PageFlow.NODES));
-        f.user = text(v.raw(PageFlow.SSH_USER));
-        Integer p = v.getInt(PageFlow.SSH_PORT);
-        f.port = p == null ? 22 : p;
-        f.keyFile = text(v.raw(PageFlow.SSH_KEY));
-        // 口令保留原样：${env:变量名} 到换算时才展开，界面上也不显示展开后的值
-        f.password = text(v.raw(PageFlow.SSH_PASSWORD));
-        f.passphrase = text(v.raw(PageFlow.SSH_PASSPHRASE));
+        f.nodes = new ArrayList<>(flow.nodeList());
+        if (!f.cluster && !f.nodes.isEmpty() && f.nodes.getFirst().dir() != null) {
+            f.dir = f.nodes.getFirst().dir();
+        }
         return f;
     }
 
@@ -78,15 +71,12 @@ public final class UninstallForm {
     /** 还不能执行的原因；为空表示可以执行。 */
     public List<String> problems() {
         List<String> out = new ArrayList<>();
-        if (dir == null || dir.isBlank()) {
+        if ((dir == null || dir.isBlank()) && (!cluster || nodes.stream().anyMatch(n -> n.dir() == null))) {
             out.add(I18n.t("uninstall.noDir"));
         }
         if (cluster) {
             if (nodes.isEmpty()) {
                 out.add(I18n.t("uninstall.noNodes"));
-            }
-            if (user == null || user.isBlank()) {
-                out.add(I18n.t("uninstall.noUser"));
             }
         }
         return out;
@@ -99,41 +89,18 @@ public final class UninstallForm {
         spec.setApiVersion(runtime.product().apiVersion());
         spec.setRemoveData(removeData);
         DeploymentSpec d = spec.getDeployment();
-        d.setInstallDir(dir == null ? null : dir.trim());
+        d.setInstallDir(dir == null ? null : EnvRefs.resolve(dir.trim(), runtime.env()));
         d.getOptions().setParallelism(runtime.parallelism());
         if (cluster) {
             d.setMode(Mode.CLUSTER);
-            SshSpec ssh = new SshSpec();
-            ssh.setUser(blankToNull(EnvRefs.resolve(user, runtime.env())));
-            ssh.setPort(port);
-            ssh.setPrivateKey(blankToNull(EnvRefs.resolve(keyFile, runtime.env())));
-            ssh.setPassword(blankToNull(EnvRefs.resolve(password, runtime.env())));
-            ssh.setPassphrase(blankToNull(EnvRefs.resolve(passphrase, runtime.env())));
-            d.setSsh(ssh);
-            d.setNodes(new ArrayList<>(nodes));
+            PageFlow.applyNodes(d, nodes, s -> EnvRefs.resolve(s, runtime.env()));
+            d.setNodes(new ArrayList<>(nodes.stream().map(Node::host).toList()));
             // 不设统一平台：每个节点按连接时识别的平台卸载
         } else {
             d.setMode(Mode.LOCAL);
             d.setPlatform(runtime.localPlatform().id());
         }
         return spec;
-    }
-
-    private static String blankToNull(String s) {
-        return s == null || s.isBlank() ? null : s;
-    }
-
-    /** 节点列表的文本写法（逗号、空白或换行分隔）。 */
-    public static List<String> parseNodes(String text) {
-        List<String> out = new ArrayList<>();
-        if (text != null) {
-            for (String s : text.split("[,\\s]+")) {
-                if (!s.isBlank() && !out.contains(s.trim())) {
-                    out.add(s.trim());
-                }
-            }
-        }
-        return out;
     }
 
     public boolean isCluster() {
@@ -145,7 +112,7 @@ public final class UninstallForm {
         return this;
     }
 
-    /** 产品是否提供集群部署（有部署模式页）。 */
+    /** 产品是否可以装到多个节点（有节点页）。 */
     public boolean isClusterAllowed() {
         return clusterAllowed;
     }
@@ -159,57 +126,18 @@ public final class UninstallForm {
         return this;
     }
 
-    public List<String> nodes() {
+    /** 全部节点都用这个程序目录（{@code --install-dir}）。 */
+    public UninstallForm overrideDir(String d) {
+        nodes.replaceAll(n -> new Node(n.host(), n.os(), n.port(), n.user(), n.password(), n.keyFile(), n.keyPassphrase(), null));
+        return dir(d);
+    }
+
+    public List<Node> nodes() {
         return List.copyOf(nodes);
     }
 
-    public UninstallForm nodes(List<String> n) {
+    public UninstallForm nodes(List<Node> n) {
         this.nodes = new ArrayList<>(n);
-        return this;
-    }
-
-    public String user() {
-        return user;
-    }
-
-    public UninstallForm user(String u) {
-        this.user = u == null ? "" : u;
-        return this;
-    }
-
-    public int port() {
-        return port;
-    }
-
-    public UninstallForm port(int p) {
-        this.port = p;
-        return this;
-    }
-
-    public String keyFile() {
-        return keyFile;
-    }
-
-    public UninstallForm keyFile(String k) {
-        this.keyFile = k == null ? "" : k;
-        return this;
-    }
-
-    public String password() {
-        return password;
-    }
-
-    public UninstallForm password(String p) {
-        this.password = p == null ? "" : p;
-        return this;
-    }
-
-    public String passphrase() {
-        return passphrase;
-    }
-
-    public UninstallForm passphrase(String p) {
-        this.passphrase = p == null ? "" : p;
         return this;
     }
 

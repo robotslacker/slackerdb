@@ -6,7 +6,7 @@
 
 | operation | 做什么 | 执行的节点 |
 |---|---|---|
-| `install` | 安装程序（含 JDK、离线扩展）；选了 dbdesk 时注册 `slackerdb-desk`；集群时在每个节点上探测共享存储与元数据库 | 全部 |
+| `install` | 安装程序（含 JDK、离线扩展）；选了 dbdesk 时注册 `slackerdb-desk`；集群时在每个节点上探测共享存储与元数据库（类型：moraine（缺省）、postgres、quack、sqlite、duckdb） | 全部 |
 | `addNodes` | 新节点上安装程序，并复建参考节点上的全部 cluster-lake 库；输出 `<原名>.new.yaml` | `cluster.addNodes` |
 | `removeNodes` | 注销被移除节点上的全部服务、删除安装目录（数据保留）；输出 `<原名>.new.yaml` | `cluster.removeNodes` |
 | `createDatabase` | 生成 `databases/<库>/`，注册并启动 `slackerdb-<库>-server`（和 `-proxy`） | `database.nodes`，缺省全部 |
@@ -22,7 +22,7 @@ src/main/java/org/slackerdb/dbinstall/
 ├── DbInstallApp.java        页面顺序；版本取自 dbinstall.properties（构建时写入）
 ├── Keys / Operation / DbType / Targets
 ├── pages/                   每页按 operation 决定是否显示
-│   OperationPage → (DeploymentModePage → NodesPage) → DbTargetPage → DbComponentsPage
+│   OperationPage → DeploymentModePage → DbNodesPage → DbTargetPage → DbComponentsPage
 │   → SharedStoragePage → ConsolePage → DeploymentInfoPage → AddNodesPage / RemoveNodesPage
 │   → DatabasePage → DbServerPage → ProxyPage → DbCheckPage → SummaryPage → DbInstallPage → DbFinishPage
 ├── actions/                 每个动作按 operation 决定是否执行（DbInstallPage 里的顺序即执行顺序）
@@ -39,7 +39,7 @@ src/main/resources/
 节点上的布局（设计 4.3）：`databases/<库>/{instance.yaml,dbserver.conf,dbproxy.conf}`、`node/dbdesk.env`、
 `node/dbdesk-profiles.json`、`service/`、`logs/<库>/`。`instance.yaml` 是实例在该节点上的唯一事实源
 （不含任何敏感值），没有全局 Inventory（D6）。
-cluster-lake 库在共享元数据库中各用一个 schema：`instance.yaml` 的 `metadataSchema`（新建时 = 库名），写入
+cluster-lake 库在共享元数据库中各用一个 schema（只有 postgres、quack 类型）：`instance.yaml` 的 `metadataSchema`（新建时 = 库名），写入
 `dbserver.conf` 的 `ducklake_metadata_schema`（dbserver 的系统 lake 随之用 `slackerdb_sys_<库名>`）。没有这一项的
 `instance.yaml`（修复前创建的库）保持不设置，createDatabase 在更多节点上建同一个库时沿用已有节点的值。
 
@@ -66,18 +66,8 @@ mvn -pl dbInstall -am package -DskipTests
 ../installer-framework/pack/pack.sh --conf pack/pack.conf --host linux-x64 --targets linux-x64,linux-aarch64
 ```
 
-`resource/` 由发布者准备。仓库里只有同名的占位文件（`<文件名>.placeholder`，写明要放什么、从哪里取，不会打进安装包），
-实际文件不入库；缺什么、放哪里，`pack.sh` 会一次列全：
-
-```
-dbInstall/resource/
-├── linux-x64/{jdk/, extensions/v<DuckDB版本>/linux_amd64/*.duckdb_extension}
-├── linux-aarch64/{jdk/, extensions/v<DuckDB版本>/linux_arm64/...}
-└── windows-x64/{jdk/, winsw/WinSW-x64.exe, extensions/v<DuckDB版本>/windows_amd64/...}
-```
-
-`pack/pack-hook.sh` 从 dbserver 的 jar 识别 DuckDB 版本，扩展目录版本不一致、缺少 httpfs / ducklake /
-postgres_scanner / autocomplete 时打包失败（可以用 `DUCKDB_VERSION=x.y.z` 指定版本）。
+`resource/` 由发布者准备，目录结构、需要的扩展和完整的打包步骤见 [docs/PACKAGING.md](docs/PACKAGING.md)
+（[English](docs/PACKAGING_en.md)）。
 `autocomplete` 给 dbDesk 的 SQL 控制台用（补全的 `sql_auto_complete`、格式化的 `duckdb_format_sql`）；
 服务端缺它时 dbDesk 的补全退回只用 information_schema，格式化按钮置灰。
 

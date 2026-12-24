@@ -80,7 +80,7 @@ public class HelloInstallPage extends InstallPage {
 | 方法 | 何时调用 | 典型用途 |
 |---|---|---|
 | `init()` | 创建后调用一次 | 设标题和说明、声明字段、设默认值 |
-| `isVisible()` | 每次计算页面列表时 | 按条件跳过页面，例如"本机模式不显示节点页" |
+| `isVisible()` | 每次计算页面列表时 | 按条件跳过页面，例如"没有选某个组件时不显示它的设置页" |
 | `onEnter()` | 每次进入页面时 | 根据前面页面的值调整显示 |
 | `validate()` | 点"下一步"时，在字段校验之后 | 跨字段的业务规则 |
 | `onNext()` | 校验全部通过之后 | 询问确认、保存派生值；返回 false 则留在本页 |
@@ -123,6 +123,8 @@ public class HelloInstallPage extends InstallPage {
 | `addSizeField` | 容量 | 如 `512MB`、`2GB` |
 | `addPasswordField` | 敏感值 | 不写日志，保存响应文件时不写明文 |
 | `addListField` | 字符串列表 | Web 上每行一个，YAML 中是列表 |
+| `addNodesField` | 节点列表 | 每一项是 `Node`：主机、操作系统、SSH 登录、程序目录，Web 上逐个添加和编辑，见第 8 节；用 `getNodeList(key)` 读取，`getList(key)` 只返回主机名 |
+| `addButton(label, 动作)` | 不是变量 | 点击后执行，返回的 `Result` 显示在按钮下方，例如“测试连接”；终端模式不执行 |
 | `addLabel` / `addSection` | 只显示 | 不是变量 |
 
 每个 `addXxx(key, label)` 都有单参数版本 `addXxx(key)`：标签取消息 `<key>.label`，说明取 `<key>.help`（如果有），见 2.5。
@@ -247,7 +249,7 @@ return Result.error("hello.greeting", msg("hello.greeting.tooLong", 80));
 | `install.sh -f x.yaml --yes` | 页面上的 `confirm()` 问题一律回答"是" |
 | `install.sh --print-sample` | 输出带注释的完整响应文件样例 |
 | `install.sh --uninstall --install-dir <目录> --yes` | 卸载本机（见下） |
-| `install.sh --uninstall -f x.yaml --yes` | 按安装用的响应文件卸载，集群时在每个节点上执行（见下） |
+| `install.sh --uninstall -f x.yaml --yes` | 按安装用的响应文件卸载，有多个节点时在每个节点上执行（见下） |
 
 **退出码**：
 
@@ -265,17 +267,16 @@ install.sh --uninstall --install-dir /opt/hello --yes                 # 卸载�
 install.sh --uninstall --install-dir /opt/hello --remove-data --yes   # 同时删除数据目录
 install.sh --uninstall --install-dir /opt/hello                       # 不加 --yes：只列出计划，不改动（退出码 1）
 
-install.sh --uninstall -f install.yaml --yes                          # 按安装用的响应文件卸载（本机或集群）
+install.sh --uninstall -f install.yaml --yes                          # 按安装用的响应文件卸载（一个或多个节点）
 install.sh --uninstall -f install.yaml --dry-run                      # 预演：连接每个节点、列出计划，不改动
 ```
 
-**集群卸载**用安装时的响应文件（或 Web 向导保存的那份）：从中取部署模式、`install.nodes`、`install.ssh.*` 和
-`install.dir`，其他页面的内容不检查。密码照常可以写成 `${env:变量名}`，日志里不出现明文。
+**卸载其他节点**用安装时的响应文件（或 Web 向导保存的那份）：从中取 `install.nodes` 里每个节点的登录和程序目录，其他页面的内容不检查。密码照常可以写成 `${env:变量名}`，日志里不出现明文。
 
 - 先连接全部节点，有任何节点连不上就整体不执行（退出码 1），不会只卸载一部分；
 - 连上后各节点独立执行，某个节点失败不影响其他节点（退出码 3）。修好后可以再执行一次：已经卸载的节点
   目录已不在，会直接跳过；
-- `--install-dir` 可以改用另一个程序目录；`--remove-data` 在每个节点上删除各自登记的数据目录；
+- `--install-dir` 让全部节点都改用这个程序目录；`--remove-data` 在每个节点上删除各自登记的数据目录；
 - Windows 节点同样适用（服务按 `service/*.exe` 注销）。
 
 卸载按顺序做三件事：**停止并注销服务 → 处理数据目录 → 删除程序目录**。
@@ -312,9 +313,9 @@ Web 向导可以在首页加载响应文件，**允许不完整**：加载后直
 | `WelcomePage` | `addWelcomePage` | — | `setAllowLoadResponseFile(bool)`；不显示"上一步" |
 | `LicensePage` | `addLicensePage` | `license.accepted` | `setLicenseResource(classpath)` / `setLicenseText`；必须接受 |
 | `ReadmePage` | `addReadmePage` | — | `setText` / `setTextResource`：安装须知、版本说明 |
-| `DeploymentModePage` | `addDeploymentModePage` | `install.mode`（local/cluster） | `setDefaultMode`、`setAllowCluster`；在 Windows 上自动隐藏 |
-| `NodesPage` | `addNodesPage` | `install.nodes`、`install.ssh.user/port/keyFile` | 只在集群模式下显示；检查连通性、Linux，缺省还要求平台一致（`setRequireSamePlatform(false)` 允许混合平台）；重载 `checkNode(Host)` |
-| `SelectSoftwareTargetPage` | `addSelectSoftwareTargetPage` | `install.dir` | `setDefaultTargetDirectory`、`getTargetDirectory`；重载 `checkUid(Host)`、`checkAccess(Host, dir)` |
+| `DeploymentModePage` | `addDeploymentModePage` | `install.mode`（standalone/cluster，旧值 local 等同 standalone） | `setDefaultMode`、`setAllowCluster` |
+| `NodesPage` | `addNodesPage` | `install.nodes`（每个节点的操作系统、登录、程序目录） | 单机和集群都显示：单机缺省只有 `local`（本机），可以增加节点或去掉 `local`；检查登录和操作系统，缺省还要求平台一致（`setRequireSamePlatform(false)` 允许混合平台）；重载 `checkNode(Host)` |
+| `SelectSoftwareTargetPage` | `addSelectSoftwareTargetPage` | `install.dir`（没有自己目录的节点使用） | `setDefaultTargetDirectory`、`getTargetDirectory`；重载 `checkUid(Host)`、`checkAccess(Host, dir)` |
 | `InstallTypePage` | `addInstallTypePage` | `install.type` | `addType(value, label, 组件...)`、`addCustomType(label)`、`isCustom`、`getSelectedComponents` |
 | `ComponentsPage` | `addComponentsPage` | `install.components` | `setDefaultSelected`；没有组件清单或不是"自定义"安装类型时隐藏；自动处理必选与依赖 |
 | `DataDirectoryPage` | `addDataDirectoryPage` | `data.dir`（数据目录） | `setDefaultDataDirectory`；重载 `checkDataDirectory(Host, dir)` |
@@ -339,7 +340,8 @@ Web 向导可以在首页加载响应文件，**允许不完整**：加载后直
 
 - 基本信息：`isRoot`、`canElevate`、`user`、`platform`
 - 文件：`exists`、`isDirectory`、`isEmptyDirectory`、`isWritable`、`readText`、`list`
-- 其他：`isPortInUse`、`commandExists`、`exec`
+- 程序目录：`installDir`（这个节点的，不要用 `getString("install.dir")`）
+- 其他：`isPortInUse`、`commandExists`、`connectError(host, port)`（从这个节点能否连上某个地址）、`exec`
 
 本机和 SSH 远程节点用的是同一套接口。
 
@@ -523,9 +525,10 @@ checks:
 
 ---
 
-## 8. 集群安装
+## 8. 多个节点与集群安装
 
-添加 `DeploymentModePage` 和 `NodesPage` 就支持集群安装，产品代码通常不需要改。
+添加 `NodesPage` 就可以装到多个节点，再加上 `DeploymentModePage` 让用户选择单机或集群。两种方式的节点处理完全相同，
+“集群”只是告诉产品要不要配置节点之间共享的东西（`isCluster()`）。产品代码通常不需要改。
 
 **流程**：安装程序所在的机器（控制机）持有安装包；对每个节点并行地：SSH 登录 → 上传 payload（SFTP）→
 校验 SHA-256 → 在节点上解压 → 在节点上逐个执行安装动作（服务注册等）。控制机统一显示进度、汇总结果，
@@ -542,18 +545,42 @@ checks:
       }
   }
   ```
-- **认证**：用户在节点页填写用户名和密码，或私钥文件（可带口令），两者都填时先试密钥。密码和私钥口令是敏感值：
-  不写进保存的响应文件，日志里打码；无人值守时写成 `${env:NAME}`：
+- **节点设置**：节点逐个添加，每个节点有自己的操作系统、登录方式和程序目录。Web 上新添加的节点，除主机名外缺省与上一个节点相同。
+  响应文件：
+
+  ```yaml
+  install:
+    mode: standalone
+    nodes:
+      - local                       # 本机，不走 SSH
+      - host: n1
+        os: linux                   # linux | windows；填写后与连接后识别的结果核对
+        port: 22
+        user: slacker
+        keyFile: ~/.ssh/id_ed25519  # 可以带 keyPassphrase
+        dir: /opt/hello             # 不写时用 install.dir
+      - host: w1
+        os: windows
+        user: Administrator
+        password: ${env:W1_PW}
+        dir: D:\hello
+  ```
+
+  页面里用 `getNodes()`（主机名）或 `getNodeList(NodesPage.NODES)`（带设置）；检查用 `host.installDir()`，动作用
+  `ctx.installDir()`，`${install.dir}` 和 `${installDir}` 在动作里都是当前节点的目录；`isWindows(节点名)` 判断某个节点的系统。
+- **认证**：用户在节点设置里填写用户名和密码，或私钥文件（可带口令），两者都填时先试密钥。密码和私钥口令是敏感值：
+  不写进保存的响应文件，日志里打码；无人值守时写成 `${env:NAME}`。全部节点的登录和目录都相同时可以简写（节点自己写的项优先）：
 
   ```yaml
   install:
     mode: cluster
     nodes: [w1, w2]
-    ssh: { user: Administrator, password: ${env:NODE_PW} }   # 或 keyFile: ~/.ssh/id_ed25519, keyPassphrase: ${env:KEY_PW}
+    ssh: { user: Administrator, password: "${env:NODE_PW}" }   # 或 keyFile: ~/.ssh/id_ed25519, keyPassphrase
+    dir: C:\hello
   ```
 
   不检查主机指纹，请在可信网络中使用。
-- **验证**：节点页点“下一步”（终端模式下是同一步检查）时，框架逐个节点验证：能否登录、平台、Windows 版本与
+- **验证**：节点页点“下一步”（终端模式下是同一步检查）时，框架逐个节点验证：能否登录、操作系统是否与设置一致、平台、Windows 版本与
   `tar.exe`、是否同平台（见下），并对不能提权（root / 免密 sudo / 管理员）的节点给出警告——这些节点上需要特权的操作会写入
   脚本，由用户在节点上手工执行。任何一项失败都按节点列出原因，不会开始安装。
 - **Windows 节点的准备**（每个节点执行一次，管理员 PowerShell）：
@@ -588,7 +615,7 @@ checks:
 
 | 钩子 | 作用 |
 |---|---|
-| `InstallPage.getTargetNodes()` | 集群模式下本次只在这些节点上执行（必须都在 `install.nodes` 中）；返回 null 表示全部 |
+| `InstallPage.getTargetNodes()` | 本次只在这些节点上执行（必须都在 `install.nodes` 中）；返回 null 表示全部 |
 | `InstallPage.isProgramInstall()` | 返回 false：不新建安装目录、不写安装标记，安装前检查 `dir.installed` 要求目录里已有本产品同平台的安装 |
 | `FinishPage.setResponseFileChanged()` | 本次执行改变了部署（如增删节点）：先在完成页 `onEnter` 里用 `set` 更新变量，再调用它。终端模式在原响应文件旁写出 `<原名>.new.yaml`；Web 完成页提示下载更新后的响应文件。敏感值同样不写明文 |
 | 未声明的变量 | 页面可以 `set` 任意没有声明为字段的 key（例如 `_internal.xxx`）在页面和动作之间传递数据；它们不写入响应文件和样例 |
@@ -659,13 +686,24 @@ hello-installer-1.0.0-linux-x64/
 打包步骤：
 
 1. 在产品模块的 `pom.xml` 中配置 `vaadin-maven-plugin`（`forceProductionBuild`）和 `spring-boot-maven-plugin`（`mainClass`、`repackage`）。照抄 `example/pom.xml` 即可。
-2. 写 `pack.conf`，参照 `example/pack/pack.conf`，各项含义见 `pack/pack.sh` 文件头。
+2. 准备 `RESOURCE_DIR` 下的平台文件，先按种类、再按平台分目录：
+
+   ```
+   resource/
+   ├── jdk/<linux_amd64|linux_arm64|windows_amd64>/      JDK 的内容，bin/java（bin/java.exe）必须存在
+   ├── winsw/windows_amd64/WinSW-x64.exe                 只有 Windows 需要
+   └── <PLATFORM_DIRS 里的目录>/<平台>/                   产品附加的文件
+   ```
+
+   目录里的 `*.placeholder` 不会打进安装包，可以用来说明要放什么。`pack-hook.sh` 可以检查和调整即将打包的副本
+   （环境变量 `PAYLOAD_DIR`，其下每个平台一个目录）。
+3. 写 `pack.conf`，参照 `example/pack/pack.conf`，各项含义见 `pack/pack.sh` 文件头。
    **标配不用配置**：每个平台 payload 都带 `jdk/`（既运行安装程序，也安装到 `<安装目录>/jdk` 供产品使用），
    Windows payload 还带 `winsw/`；打包时检查 `jdk/bin/java`（Windows 为 `jdk/bin/java.exe`、`winsw/WinSW-x64.exe`）必须存在。
    `PLATFORM_DIRS` 只写产品附加的目录（如 `extensions`）。`pack.conf` 旁边的 `README.txt`、`pack-hook.sh` 会被自动使用。
    安装包固定输出到仓库根目录的 `dist/`（需要别处时用 `--out`）。
    旧的 `PRODUCT_JDK`、`REQUIRED_POSIX`、`REQUIRED_WINDOWS`、`OUTPUT_DIR` 写了也会被忽略（打包时提示）。
-3. 执行 `mvn package`，然后执行 `pack/pack.sh --conf pack.conf --host linux-x64 [--targets ...]`。
+4. 执行 `mvn package`，然后执行 `pack/pack.sh --conf pack.conf --host linux-x64 [--targets ...]`。
 
 Windows 包：
 

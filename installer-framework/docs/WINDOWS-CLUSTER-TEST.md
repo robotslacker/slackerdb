@@ -36,9 +36,9 @@ icacls C:\ProgramData\ssh\administrators_authorized_keys /inheritance:r /grant "
 ```bash
 mvn -q -pl installer-framework/example -am package -DskipTests
 # 发布者资源（不入库）：
-#   installer-framework/example/resource/linux-x64/jdk/bin/java          Linux JDK 21（控制机运行安装程序用）
-#   installer-framework/example/resource/windows-x64/jdk/bin/java.exe    Windows JDK 21
-#   installer-framework/example/resource/windows-x64/winsw/WinSW-x64.exe
+#   installer-framework/example/resource/jdk/linux_amd64/bin/java             Linux JDK 21（控制机运行安装程序用）
+#   installer-framework/example/resource/jdk/windows_amd64/bin/java.exe       Windows JDK 21
+#   installer-framework/example/resource/winsw/windows_amd64/WinSW-x64.exe
 cd installer-framework/example/pack
 ../../pack/pack.sh --conf pack.conf --host linux-x64 --targets windows-x64
 # 产物：仓库根目录的 dist/hello-installer-1.0.0-linux-x64.tar.gz，payload/ 里同时有 linux-x64 和 windows-x64
@@ -54,7 +54,7 @@ cd installer-framework/example/pack
 | W2 | 去掉 `--dry-run` 再执行 | 退出码 0；两个节点都“完成”。节点上：`C:\hello\jdk\bin\java.exe`、`C:\hello\conf\hello.conf` 存在；`Get-Service hello-server` 为 Running；`C:\hello-data` 下有问候语文件 |
 | W3 | 密码改错：`NODE_PW=wrong` | 节点页报“认证失败：用户名、密码或密钥不正确”，按节点列出；退出码 1；节点上没有任何改动 |
 | W4 | 改用密钥：去掉 `password`，加 `keyFile: ~/.ssh/<key>`；再用一把带口令的密钥加 `keyPassphrase: ${env:KEY_PW}` | 都能登录并通过 W1 |
-| W5 | 用 Web 向导：`./install.sh --no-browser`，浏览器打开提示的地址；选“集群”，填节点、用户、密码 | 节点页“下一步”逐节点验证；摘要页“保存响应文件”下载的 YAML 里**没有**密码明文 |
+| W5 | 用 Web 向导：`./install.sh --no-browser`，浏览器打开提示的地址；选“集群”，用“添加节点”逐个填写节点、操作系统、用户、密码、程序目录 | 节点页“下一步”逐节点验证；摘要页“保存响应文件”下载的 YAML 里**没有**密码明文 |
 | W6 | 在 W2 的基础上再装一次（覆盖安装） | 退出码 0；数据目录内容保留 |
 | W7 | 节点 2 上先建一个 `C:\hello` 的同名**文件**（不是目录）再安装 | 节点 2 失败并回滚，节点 1 成功；退出码 3 |
 | W8 | 非管理员账户登录（可选） | 节点页给出“不是管理员”的警告；安装完成后提示在节点上以管理员执行生成的 `.bat`；执行后服务可用 |
@@ -74,7 +74,8 @@ Windows 防火墙先为 dbserver / dbproxy / dbdesk 的端口和组播放行，�
 
 ```bash
 mvn -q clean package -DskipTests
-# dbInstall/resource/linux-x64/jdk、dbInstall/resource/windows-x64/{jdk,winsw,extensions}（不入库）
+# dbInstall/resource/{jdk/linux_amd64,jdk/windows_amd64,winsw/windows_amd64,extensions/linux_amd64,extensions/windows_amd64}（不入库），
+# 见 dbInstall/docs/PACKAGING.md
 installer-framework/pack/pack.sh --conf dbInstall/pack/pack.conf --host linux-x64 --targets windows-x64
 # 产物：dist/slackerdb-installer-<版本>-linux-x64.tar.gz
 ```
@@ -83,7 +84,7 @@ installer-framework/pack/pack.sh --conf dbInstall/pack/pack.conf --host linux-x6
 
 | # | 操作 | 期望 |
 |---|---|---|
-| D1 | `export NODE_PASSWORD=... S3_ACCESS_KEY=... S3_SECRET_KEY=... LAKE_META_PASSWORD=...; ./install.sh -f samples/install-cluster-windows.yaml --dry-run` | 退出码 0；两台节点都是 `windows-x64` |
+| D1 | `export NODE1_PASSWORD=... NODE2_PASSWORD=... S3_ACCESS_KEY=... S3_SECRET_KEY=... LAKE_META_PASSWORD=...; ./install.sh -f samples/install-cluster-windows.yaml --dry-run` | 退出码 0；两台节点都是 `windows-x64` |
 | D2 | 去掉 `--dry-run` | 退出码 0；日志里每个节点都有“共享存储 …… 和元数据库可以访问”；`C:\slackerdb\.install\probe\` 下没有残留的 `probe.cmd`；`Get-Service slackerdb-desk` 为 Running |
 | D3 | 用 `samples/create-database.yaml` 改成 `type: cluster-lake`、集群节点，建库 | 两台节点的 `slackerdb-<库名>-server`、`-proxy` 服务 Running；从控制机能连两台节点的 dbproxy 端口并查询 |
 | D4 | 在节点 1 上写入数据，从节点 2 查询 | 能读到（共享存储与元数据库生效；组播发现正常） |

@@ -229,7 +229,7 @@ public final class PagesAction implements Action<VarSpec> {
 
         @Override
         public CheckResult run(CheckContext ctx) {
-            Result r = flow.call(() -> check.check(new HostImpl(ctx.target())));
+            Result r = flow.call(() -> check.check(new HostImpl(ctx.target(), ctx::installDir)));
             if (r == null || r.isOk()) {
                 return CheckResult.pass(r == null || r.message() == null ? I18n.t("check.passed") : r.message());
             }

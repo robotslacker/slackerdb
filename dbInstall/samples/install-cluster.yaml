@@ -4,12 +4,26 @@
 operation: install
 install:
   mode: cluster
-  nodes: [10.0.0.11, 10.0.0.12]
-  ssh:
-    user: slacker
-    port: 22
-    keyFile: ~/.ssh/id_ed25519
-  dir: /opt/slackerdb
+  # 每个节点单独设置。Each node has its own settings.
+  nodes:
+    - host: 10.0.0.11
+      os: linux                    # linux | windows
+      port: 22
+      user: slacker
+      keyFile: ~/.ssh/id_ed25519   # 或 password: ${env:NODE1_PASSWORD} / or a password
+      dir: /opt/slackerdb
+    - host: 10.0.0.12
+      os: linux
+      port: 22
+      user: slacker
+      keyFile: ~/.ssh/id_ed25519
+      dir: /opt/slackerdb
+  # 全部节点相同时可以简写 / Short form when all nodes are alike:
+  #   nodes: [10.0.0.11, 10.0.0.12]
+  #   ssh:
+  #     user: slacker
+  #     keyFile: ~/.ssh/id_ed25519
+  #   dir: /opt/slackerdb
   components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
 shared:
   storage:
@@ -19,8 +33,19 @@ shared:
     region: us-east-1
     accessKey: ${env:S3_ACCESS_KEY}
     secretKey: ${env:S3_SECRET_KEY}
-  metadata:
-    url: "postgres:dbname=lake host=10.0.0.60 port=5432?user=slackerdb"
-    password: ${env:LAKE_META_PASSWORD}
+  metadata:                        # DuckLake 元数据库 / DuckLake metadata database
+    type: moraine                  # moraine | postgres | quack | sqlite | duckdb（后两种只能用于一个节点 / one node only）
+    # restToken: ${env:LAKE_TOKEN} # moraine：节点之间访问元数据服务用的 token，可以不写 / optional
+    # PostgreSQL:
+    #   type: postgres
+    #   url: "postgres:dbname=lake host=10.0.0.60 port=5432?user=slackerdb"
+    #   password: ${env:LAKE_META_PASSWORD}
+    # Quack:
+    #   type: quack
+    #   url: quack:10.0.0.60:7777
+    #   password: ${env:LAKE_META_PASSWORD}
+    # SQLite / DuckDB:
+    #   type: sqlite
+    #   path: /data/slackerdb-meta
 console:
   port: 8080

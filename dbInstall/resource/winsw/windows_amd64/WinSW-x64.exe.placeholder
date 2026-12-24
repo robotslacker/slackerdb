@@ -1,0 +1,14 @@
+占位文件：这里需要放实际的 WinSW-x64.exe（与本文件同目录，去掉 .placeholder 后缀）。
+本文件只是说明，不会打进安装包；放好实际文件后不用删除它。
+
+内容：WinSW 的 64 位可执行文件，用来把 SlackerDB 注册成 Windows 服务。
+来源：https://github.com/winsw/winsw/releases
+放法：下载 64 位版本，保存为 dbInstall/resource/winsw/windows_amd64/WinSW-x64.exe（文件名必须是这个）。
+
+----------------------------------------------------------------------
+Placeholder: the real WinSW-x64.exe belongs here (same directory, without the .placeholder suffix).
+This file is only a description and is never packed; keep it when the real file is in place.
+
+What:  the 64-bit WinSW executable, which hosts SlackerDB as Windows services.
+Where: https://github.com/winsw/winsw/releases
+How:   download the 64-bit build and save it as dbInstall/resource/winsw/windows_amd64/WinSW-x64.exe (this exact name).

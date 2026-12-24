@@ -2,6 +2,7 @@ package org.slackerdb.installer.internal.flow;
 
 import org.slackerdb.installer.internal.i18n.I18n;
 import org.slackerdb.installer.Field;
+import org.slackerdb.installer.Node;
 import org.slackerdb.installer.Variables;
 import org.slackerdb.installer.internal.config.Sizes;
 import org.slackerdb.installer.internal.response.EnvRefs;
@@ -21,7 +22,7 @@ import java.util.function.Function;
 /**
  * 安装变量表的实现：变量声明（来自各页面的字段）、取值、校验、与响应文件互转。
  *
- * <p>值按字段类型规范化保存：整数为 Integer，布尔为 Boolean，列表为 List&lt;String&gt;，其余为 String。
+ * <p>值按字段类型规范化保存：整数为 Integer，布尔为 Boolean，列表为 List&lt;String&gt;，节点列表为 List&lt;Node&gt;，其余为 String。
  * 格式不对的输入原样保存为 String，校验时报 FORMAT。</p>
  */
 public final class VariableStore implements Variables {
@@ -120,12 +121,21 @@ public final class VariableStore implements Variables {
         if (v instanceof List<?> l) {
             return String.join(",", l.stream().map(String::valueOf).toList());
         }
-        String s = String.valueOf(v);
-        if (EnvRefs.isRef(s)) {
-            String resolved = EnvRefs.varName(s).map(env).orElse(null);
-            return resolved;
-        }
-        return s;
+        return resolve(String.valueOf(v));
+    }
+
+    /** 展开 {@code ${env:NAME}}；变量没有定义时为 null。 */
+    public String resolve(String s) {
+        return EnvRefs.isRef(s) ? EnvRefs.varName(s).map(env).orElse(null) : s;
+    }
+
+    @Override
+    public List<Node> getNodeList(String key) {
+        return raw(key) instanceof Collection<?> c ? nodes(c) : List.of();
+    }
+
+    private static List<Node> nodes(Collection<?> c) {
+        return c.stream().map(Node::parse).filter(java.util.Objects::nonNull).toList();
     }
 
     @Override
@@ -264,6 +274,14 @@ public final class VariableStore implements Variables {
                 List<String> l = splitList(String.valueOf(value));
                 return l.isEmpty() ? null : l;
             }
+            case NODES -> {
+                List<Node> l = nodes(value instanceof Collection<?> c ? c
+                        : value instanceof Map<?, ?> ? List.of(value) : splitList(String.valueOf(value)));
+                return l.isEmpty() ? null : l;
+            }
+            case CHOICE -> {
+                return f.canonical(String.valueOf(value));
+            }
             default -> {
                 return value instanceof Collection<?> || value instanceof Map<?, ?> ? value : String.valueOf(value);
             }
@@ -332,6 +350,20 @@ public final class VariableStore implements Variables {
                     return new FieldError(key, I18n.t("vars.missing", f.getLabel()), FieldError.Kind.MISSING);
                 }
             }
+            case NODES -> {
+                for (Node n : getNodeList(key)) {
+                    for (String s : new String[] {n.user(), n.password(), n.keyFile(), n.keyPassphrase(), n.dir()}) {
+                        if (s != null && resolve(s) == null) {
+                            return new FieldError(key, n.host() + ": " + I18n.t("vars.envUndefined", EnvRefs.varName(s).orElseThrow()),
+                                    FieldError.Kind.MISSING);
+                        }
+                    }
+                    if (n.dir() != null && !TargetPaths.isAbsolute(resolve(n.dir()))) {
+                        return new FieldError(key, n.host() + ": " + I18n.t("vars.notAbsolute", I18n.t("page.target.dir"), n.dir()),
+                                FieldError.Kind.FORMAT);
+                    }
+                }
+            }
             default -> {
                 // 文本类不检查格式
             }
@@ -354,6 +386,16 @@ public final class VariableStore implements Variables {
             if (!isKnown(k)) {
                 errors.add(k, I18n.t("vars.unknownKey"), FieldError.Kind.UNKNOWN);
                 continue;
+            }
+            Field f = def(k);
+            if (f != null && f.getType() == Field.Type.NODES && e.getValue() instanceof Collection<?> items) {
+                int i = 0;
+                for (Object item : items) {
+                    for (String problem : Node.problems(item)) {
+                        errors.add(k + "[" + i + "]", problem, FieldError.Kind.FORMAT);
+                    }
+                    i++;
+                }
             }
             set(k, e.getValue());
         }

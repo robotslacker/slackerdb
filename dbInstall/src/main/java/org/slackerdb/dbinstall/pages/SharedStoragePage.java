@@ -1,13 +1,20 @@
 package org.slackerdb.dbinstall.pages;
 
 import org.slackerdb.dbinstall.Keys;
+import org.slackerdb.dbinstall.MetaType;
 import org.slackerdb.dbinstall.Operation;
+import org.slackerdb.dbinstall.model.SharedSettings;
 import org.slackerdb.installer.FormPage;
 import org.slackerdb.installer.Result;
 import org.slackerdb.installer.Variables;
 
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+
 /**
  * 集群的共享存储与 DuckLake 元数据库（D5：由客户提供，安装器只写参数）。cluster-lake 数据库使用它们。
+ * 元数据库有五种类型（{@link MetaType}），除 moraine 外可以在本页测试连接（{@link MetadataConnectionTest}）。
  * 口令与密钥用密码字段：保存响应文件时不写明文，可以写成 {@code ${env:变量名}}。
  */
 public class SharedStoragePage extends FormPage {
@@ -32,10 +39,31 @@ public class SharedStoragePage extends FormPage {
         addPasswordField(Keys.STORAGE_SECRET_KEY, msg("page.shared.secretKey")).optional()
                 .visibleWhen(SharedStoragePage::s3);
         addSection(msg("page.shared.metadata"));
+        var type = addChoice(Keys.META_TYPE, msg("page.shared.metaType")).help(msg("page.shared.metaType.help"))
+                .defaultValueFrom(() -> defaultType().value());
+        for (MetaType t : MetaType.values()) {
+            type.choice(t.value(), msg("metatype." + t.value()));
+        }
         addTextField(Keys.META_URL, msg("page.shared.metaUrl")).required()
-                .placeholder("postgres:dbname=ducklake host=pg.local?user=slackerdb").help(msg("page.shared.metaUrl.help"));
+                .placeholder("postgres:dbname=ducklake host=pg.local?user=slackerdb").help(msg("page.shared.metaUrl.help"))
+                .visibleWhen(v -> type(v).isService());
         addPasswordField(Keys.META_PASSWORD, msg("page.shared.metaPassword")).optional()
-                .help(msg("page.shared.secret.help"));
+                .help(msg("page.shared.secret.help")).visibleWhen(v -> type(v).isService());
+        addTextField(Keys.META_PATH, msg("page.shared.metaPath")).optional()
+                .help(msg("page.shared.metaPath.help")).visibleWhen(v -> !type(v).isService());
+        addPasswordField(Keys.META_REST_TOKEN, msg("page.shared.restToken")).optional()
+                .help(msg("page.shared.restToken.help")).visibleWhen(v -> type(v) == MetaType.MORAINE);
+        addButton(msg("page.shared.test"), this::testMetadata).visibleWhen(v -> type(v) != MetaType.MORAINE);
+    }
+
+    /** 没有选择类型时：有连接串的按连接串（支持类型切换之前的响应文件），否则 moraine；moraine 扩展没有 Windows 的正式构建，Windows 节点缺省 PostgreSQL。 */
+    private MetaType defaultType() {
+        MetaType byUrl = MetaType.ofUrl(getString(Keys.META_URL));
+        return byUrl != null ? byUrl : getNodes().stream().anyMatch(n -> isWindows(n)) ? MetaType.POSTGRES : MetaType.MORAINE;
+    }
+
+    static MetaType type(Variables v) {
+        return MetaType.of(v.getString(Keys.META_TYPE)).orElse(MetaType.MORAINE);
     }
 
     private static boolean s3(Variables v) {
@@ -66,20 +94,129 @@ public class SharedStoragePage extends FormPage {
             if (notBlank(ep) && !ep.trim().matches("(https?://)?[A-Za-z0-9.\\-]+(:\\d{1,5})?/?")) {
                 return Result.error(Keys.STORAGE_ENDPOINT, msg("page.shared.endpoint.bad"));
             }
-        } else if (!(path.startsWith("/") || path.matches("[A-Za-z]:\\\\.*") || path.matches("\\\\\\\\[^\\\\]+\\\\.+"))) {
+        } else if (!isAbsolute(path)) {
             return Result.error(Keys.STORAGE_PATH, msg("page.shared.path.fs"));
+        } else if (hosts().stream().map(org.slackerdb.installer.Host::isWindows).distinct().count() > 1) {
+            return Result.error(Keys.STORAGE_TYPE, msg("page.shared.fsMixed"));
         } else if (isWindows() && !path.startsWith("\\\\")) {
             // Windows 服务以 LocalSystem 运行，看不到登录用户映射的盘符：共享文件系统应写 UNC 路径
             warning = Result.warn(Keys.STORAGE_PATH, msg("page.shared.path.windowsUnc", path));
         }
-        String meta = getString(Keys.META_URL).trim();
-        if (!meta.startsWith("postgres:") && !meta.matches("quack:[^:?]+:\\d{1,5}(\\?.*)?")) {
-            return Result.error(Keys.META_URL, msg("page.shared.metaUrl.bad"));
+        Result meta = checkMetadata();
+        if (!meta.isOk()) {
+            return meta;
         }
-        if (meta.matches(".*[?&](password|token)=.*")) {
-            return Result.error(Keys.META_URL, msg("page.shared.metaUrl.noSecret"));
+        Result ext = checkExtensions();
+        return ext.isOk() ? warning : ext;
+    }
+
+    /** 元数据库各字段的格式，以及类型对节点数的限制。 */
+    private Result checkMetadata() {
+        MetaType type = type(vars());
+        String url = blank(getString(Keys.META_URL));
+        String path = blank(getString(Keys.META_PATH));
+        switch (type) {
+            case POSTGRES, QUACK -> {
+                boolean ok = type == MetaType.POSTGRES ? url.matches("postgres:.*\\S.*")
+                        : url.matches("quack:[^:?]+:\\d{1,5}(\\?.*)?");
+                if (!ok) {
+                    return Result.error(Keys.META_URL, msg("page.shared.metaUrl.bad." + type.value()));
+                }
+                if (url.matches(".*[?&](password|token)=.*") || url.matches(".*\\bpassword\\s*=.*")) {
+                    return Result.error(Keys.META_URL, msg("page.shared.metaUrl.noSecret"));
+                }
+                return Result.ok();
+            }
+            case SQLITE, DUCKDB -> {
+                if (path.isEmpty()) {
+                    return Result.error(Keys.META_PATH, msg("page.shared.metaPath.required"));
+                }
+                if (!isAbsolute(path)) {
+                    return Result.error(Keys.META_PATH, msg("page.shared.metaPath.absolute"));
+                }
+            }
+            case MORAINE -> {
+                boolean s3 = s3(vars());
+                if (!path.isEmpty() && (s3 ? !path.matches("s3://[^/]+/.*") : !isAbsolute(path))) {
+                    return Result.error(Keys.META_PATH, msg(s3 ? "page.shared.metaPath.s3" : "page.shared.metaPath.fs"));
+                }
+                if (s3) {
+                    return Result.ok();
+                }
+            }
         }
-        return warning;
+        // 元数据是文件（sqlite、duckdb，或共享文件系统上的 moraine）：只能由一个节点使用
+        Set<String> nodes = new LinkedHashSet<>(getNodes());
+        if (OperationPage.op(this::getString) == Operation.ADD_NODES) {
+            nodes.addAll(getList(Keys.ADD_NODES));
+        }
+        if (nodes.size() > 1) {
+            return Result.error(Keys.META_TYPE, msg(type == MetaType.MORAINE ? "page.shared.metaType.moraineFs"
+                    : "page.shared.metaType.oneNode", msg("metatype." + type.value()), nodes.size()));
+        }
+        return Result.ok();
+    }
+
+    /** 要装到节点上的安装包里有这个类型需要的扩展（例如 Windows 的安装包可以不带 moraine）。 */
+    private Result checkExtensions() {
+        if (!OperationPage.op(this::getString).installsProgram()) {
+            return Result.ok();
+        }
+        MetaType type = type(vars());
+        for (String platform : hosts().stream().map(org.slackerdb.installer.Host::platform).distinct().toList()) {
+            Set<String> files = packageFiles(platform);
+            for (String ext : type.extensions()) {
+                if (files.stream().noneMatch(f -> f.startsWith("extensions/") && f.endsWith("/" + ext + ".duckdb_extension"))) {
+                    return Result.error(Keys.META_TYPE, msg("page.shared.metaType.noExtension",
+                            msg("metatype." + type.value()), platform, ext));
+                }
+            }
+        }
+        return Result.ok();
+    }
+
+    /** “测试连接”按钮。 */
+    Result testMetadata() {
+        Result r = checkMetadata();
+        if (!r.isOk()) {
+            return r;
+        }
+        SharedSettings s = SharedSettings.fromVars(this::getString);
+        List<String> problems = onHosts(s);
+        if (!problems.isEmpty()) {
+            return Result.error(String.join("\n", problems));
+        }
+        if (s.metaType().isFile()) {
+            return Result.info(msg("page.shared.test.fileOk", s.probeLocation()));
+        }
+        String platform = localPlatform();
+        String unavailable = MetadataConnectionTest.unavailable(packageFiles(platform), s.metaType());
+        if (unavailable != null) {
+            return Result.warn(msg("page.shared.test.noLogin", unavailable));
+        }
+        String failure = MetadataConnectionTest.login(s, (filter, dir) -> extractPackageFiles(platform, filter, dir));
+        return failure == null ? Result.info(msg("page.shared.test.ok"))
+                : Result.error(msg("page.shared.test.loginFailed", failure));
+    }
+
+    /** 每个节点：元数据服务的端口能连上，或元数据目录可写。返回有问题的节点。 */
+    private List<String> onHosts(SharedSettings s) {
+        return hosts().stream().map(h -> {
+            if (s.metaType().isFile()) {
+                return h.isWritable(s.probeLocation()) ? null : msg("page.shared.test.notWritable", h.name(), s.probeLocation());
+            }
+            String[] hp = MetadataConnectionTest.hostPort(s.probeLocation());
+            String error = hp == null ? null : h.connectError(hp[0], Integer.parseInt(hp[1]));
+            return error == null ? null : msg("page.shared.test.unreachable", h.name(), hp[0] + ":" + hp[1], error);
+        }).filter(java.util.Objects::nonNull).toList();
+    }
+
+    private static boolean isAbsolute(String path) {
+        return path.startsWith("/") || path.matches("[A-Za-z]:\\\\.*") || path.matches("\\\\\\\\[^\\\\]+\\\\.+");
+    }
+
+    private static String blank(String s) {
+        return s == null ? "" : s.trim();
     }
 
     private static boolean notBlank(String s) {

@@ -3,7 +3,7 @@
 
 dbInstall 是 SlackerDB 的离线安装包。同一个程序完成全新安装和之后的全部管理操作：增删集群节点、创建、删除、修改数据库。它可以作为 Web 向导运行，也可以在终端里按响应文件（YAML）无人值守地执行。
 
-安装包自带 JDK 和 DuckDB 离线扩展（httpfs、ducklake、postgres_scanner、autocomplete），目标机不需要联网，也不需要预先安装 Java。
+安装包自带 JDK 和 DuckDB 离线扩展，目标机不需要联网，也不需要预先安装 Java。
 
 安装器先检查环境，全部通过后才修改系统。任何一步失败，本次在该节点上新建的内容都会自动撤销。数据目录、共享存储和元数据库中的数据，任何操作都不会删除。
 
@@ -13,12 +13,14 @@ dbInstall 是 SlackerDB 的离线安装包。同一个程序完成全新安装�
 |===
 | 部署模式 | 说明
 
-| 本机（`local`）
-| 安装在运行安装器的这台机器上。Linux 和 Windows 都支持。
+| 单机（`standalone`）
+| 只部署软件，不涉及共享存储。缺省装在运行安装器的这台机器上（节点 `local`），也可以同时装到其他机器，或者去掉 `local` 只装到其他机器。各节点相互独立。
 
 | 集群（`cluster`）
-| 通过 SSH 安装到多个 Linux 或 Windows 10+ 节点。所有节点装相同的组件，目录相同。
+| 各节点共用共享存储和 DuckLake 元数据库，可以创建 `cluster-lake` 数据库。
 |===
+
+两种方式都可以有一个或多个节点。节点逐个添加，每个节点有自己的操作系统、登录方式和程序目录（见 <<dbinstall-nodes>>）；安装的组件相同。
 
 每个节点上可以有多个**数据库实例**。每个实例有自己的 dbserver 服务和可选的 dbproxy 服务，端口各自独立。实例的类型有三种：
 
@@ -33,20 +35,21 @@ dbInstall 是 SlackerDB 的离线安装包。同一个程序完成全新安装�
 | 本地 DuckLake：元数据是 `<数据目录>/<库名>.ducklake`，数据文件在 `<数据目录>/<库名>_lake/`。只能部署在一个节点上。
 
 | `cluster-lake`
-| 共享存储上的 DuckLake：数据在 `<共享存储路径>/<库名>/`，元数据在外部 PostgreSQL 或 quack 中。可以部署在多个节点上，每个节点直接读写（见 <<cluster-direct>>）。只能用于集群部署。
+| 共享存储上的 DuckLake：数据在 `<共享存储路径>/<库名>/`，元数据在 <<dbinstall-metadata>> 选择的元数据库中。可以部署在多个节点上。只能用于集群部署。
 |===
 
-NOTE: 安装器部署的集群是“每个节点直接读写”的方式，元数据库必须是 PostgreSQL 或 quack。moraine 集群（<<cluster-moraine>>）目前不能用安装器部署，需要按 <<cluster-chapter>> 手工配置。
+NOTE: 元数据库缺省是 moraine，不需要另外的数据库服务，由选出的主节点提交写入（见 <<cluster-moraine>>）；PostgreSQL 和 Quack 则是每个节点直接读写（见 <<cluster-direct>>）。两种方式的取舍见 <<cluster-chapter>>。
 
 === 准备工作
 
 * **操作系统**：Linux x86-64 / aarch64（glibc 2.28 及以上），或 Windows 10 / 11 / Server 2019 及以上 x86-64。
 * **用户**：不要求 root。没有 root（或免密 sudo）时，注册服务等需要特权的命令会写入一个 root 脚本，安装结束时提示用户以 root 执行。
-* **集群部署**：
-** 运行安装器的机器能用 SSH 登录每个节点：密码，或密钥（可带口令）。不检查主机指纹，请在可信的网络中使用。密码写在响应文件里时请用 `${env:变量名}`（`install.ssh.password`、`install.ssh.keyPassphrase`），保存的响应文件不含明文。
-** 所有节点的平台相同（同为 Linux x86-64、同为 Linux aarch64 或同为 Windows x86-64），安装包里要带这个平台的 payload（见 <<dbinstall-release-chapter>> 的 `--targets`）。
+* **本机以外的节点**：
+** 运行安装器的机器能用 SSH 登录每个节点：密码，或密钥（可带口令）。不检查主机指纹，请在可信的网络中使用。密码写在响应文件里时请用 `${env:变量名}`，保存的响应文件不含明文。
+** 安装包里要带每个节点平台的程序（打包时的 `--targets`）。节点可以是不同的平台，例如同时有 Linux 和 Windows。
 ** Windows 节点：启用 OpenSSH Server（`sshd` 服务），用管理员账户登录；系统自带 `tar.exe`。Windows 防火墙缺省拒绝入站连接，请为 dbserver、dbproxy、dbdesk 的端口和组播放行。共享文件系统写 UNC 路径（`\\服务器\共享\目录`）：服务以 LocalSystem 运行，看不到映射的盘符，要允许各节点的计算机账户（`域\节点名$`）读写这个共享。
-** 自行准备共享存储（S3 或兼容 S3 的对象存储，或各节点挂载在相同路径上的共享文件系统）和 DuckLake 元数据库（PostgreSQL 或 quack）。安装器只写配置，安装时会在每个节点上实际读写一次进行验证。
+* **集群部署**：
+** 自行准备共享存储：S3 或兼容 S3 的对象存储，或各节点挂载在相同路径上的共享文件系统（Linux 与 Windows 节点混合时只能用 S3）。元数据库用 PostgreSQL 或 Quack 时，也要先准备好。安装器只写配置，安装时会在每个节点上实际读写一次进行验证。
 ** 节点之间允许组播：dbproxy 通过组播发现后端。
 
 安装前会自动执行以下检查（错误必须解决；警告可以继续，见 <<dbinstall-checks>>）：
@@ -142,23 +145,25 @@ Web 向导可以在首页加载响应文件，内容可以不完整，加载后�
 | `cluster.removeNodes`
 |===
 
-IMPORTANT: 管理操作请使用当初安装时的响应文件：`install` 段（部署模式、节点、SSH、目录、组件）和 `shared` 段保持不变，只改 `operation` 和对应的段。增删节点成功后，安装器会在原响应文件旁写出 `<原名>.new.yaml`（Web 向导在完成页提示下载），其中 `install.nodes` 已经更新，之后的操作都要改用它。
+IMPORTANT: 管理操作请使用当初安装时的响应文件：`install` 段（部署方式、节点、目录、组件）和 `shared` 段保持不变，只改 `operation` 和对应的段。增删节点成功后，安装器会在原响应文件旁写出 `<原名>.new.yaml`（Web 向导在完成页提示下载），其中 `install.nodes` 已经更新，之后的操作都要改用它。
 
 === 安装
 
-==== 本机安装
+==== 单机安装
 
 [source,yaml]
 ----
 operation: install
 install:
-  mode: local
+  mode: standalone
   dir: /opt/slackerdb
   components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
 console:
   port: 8080
   jvmOpts: "-Xms1g -Xmx1g"
 ----
+
+没有写 `install.nodes` 时只装本机。以前的写法 `mode: local` 仍然有效，等同于 `standalone`。
 
 `install.components` 可选的组件：
 
@@ -178,11 +183,48 @@ console:
 
 安装器装好的 `bin/` 脚本优先使用安装目录里的 `jdk/`，不需要另外设置 `JAVA_HOME`（设置了 `SLACKERDB_JAVA_HOME` 时以它为准）。
 
-==== 集群安装
+[[dbinstall-nodes]]
+==== 节点
+
+Web 向导的“节点”页用“添加节点”逐个添加，单机和集群都一样；`local` 是运行安装器的这台机器，不需要在本机安装时把它删掉。新添加的节点，除主机名外的各项缺省与上一个节点相同。有其他节点时，点“下一步”（或“测试连接”）会逐个登录并检查。响应文件中的写法：
 
 [source,yaml]
 ----
-operation: install
+install:
+  mode: standalone
+  nodes:
+    - local                        # 本机
+    - host: 10.0.0.11
+      os: linux                    # linux | windows
+      port: 22
+      user: slacker
+      keyFile: ~/.ssh/id_ed25519   # 或 password
+      dir: /opt/slackerdb
+    - host: 10.0.0.12
+      os: linux
+      user: slacker
+      password: ${env:NODE2_PASSWORD}
+      dir: /data/slackerdb
+  components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
+----
+
+[cols="1,1,3",options="header"]
+|===
+| 字段 | 缺省 | 说明
+
+| `host` | | 主机名或 IP，必填
+| `os` | | `linux` 或 `windows`。填写后会与连接后识别的结果核对，不一致时报错
+| `port` | 22 | SSH 端口
+| `user` | 当前用户 | 登录用户。Linux 节点上服务也以这个用户运行；Windows 节点请用管理员账户
+| `password` | | 登录密码，请写成 `${env:变量名}`
+| `keyFile` / `keyPassphrase` | | 私钥文件（运行安装器的机器上的路径）和私钥口令。密码和私钥都没有填时，依次尝试 `~/.ssh/id_ed25519`、`id_ecdsa`、`id_rsa`
+| `dir` | `install.dir` | 这个节点的程序目录
+|===
+
+全部节点的登录和目录都相同时可以简写，节点自己填写的项优先：
+
+[source,yaml]
+----
 install:
   mode: cluster
   nodes: [10.0.0.11, 10.0.0.12]
@@ -191,6 +233,27 @@ install:
     port: 22
     keyFile: ~/.ssh/id_ed25519
   dir: /opt/slackerdb
+----
+
+==== 集群安装
+
+[source,yaml]
+----
+operation: install
+install:
+  mode: cluster
+  nodes:
+    - host: 10.0.0.11
+      os: linux                    # linux | windows
+      port: 22
+      user: slacker
+      keyFile: ~/.ssh/id_ed25519   # 或 password
+      dir: /opt/slackerdb
+    - host: 10.0.0.12
+      os: linux
+      user: slacker
+      password: ${env:NODE2_PASSWORD}
+      dir: /data/slackerdb
   components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
 shared:
   storage:
@@ -201,8 +264,7 @@ shared:
     accessKey: ${env:S3_ACCESS_KEY}
     secretKey: ${env:S3_SECRET_KEY}
   metadata:
-    url: "postgres:dbname=lake host=10.0.0.60 port=5432?user=slackerdb"
-    password: ${env:LAKE_META_PASSWORD}
+    type: moraine                  # moraine | postgres | quack | sqlite | duckdb
 console:
   port: 8080
 ----
@@ -218,21 +280,74 @@ console:
 | `storage.endpoint` | 使用 AWS S3 时不填；MinIO 等写 `http(s)://主机:端口`
 | `storage.region` | S3 区域
 | `storage.accessKey` / `storage.secretKey` | S3 密钥，需要同时填写
-| `metadata.url` | PostgreSQL：`postgres:dbname=库名 host=主机 port=5432?user=用户`；quack：`quack:主机:端口`。口令不要写在连接串里
-| `metadata.password` | 元数据库口令（quack 为 token）
+| `metadata.*` | DuckLake 元数据库，见 <<dbinstall-metadata>>
 |===
-
-所有 `cluster-lake` 库共用这一个元数据库，每个库在其中使用以库名命名的 schema（`dbserver.conf` 的 `ducklake_metadata_schema`），dbserver 的系统 lake 使用 `slackerdb_sys_<库名>`，互不干扰。元数据库的用户需要有创建 schema 的权限。
 
 安装时，安装器在每个节点上用装好的 JDK、DuckDB 和离线扩展执行一次探针：挂载元数据库，向共享存储写入并读回一个探针文件。任何节点失败，该节点的安装回滚，并给出 DuckDB 的错误信息。探针文件保留在 `<storage.path>/_install_probe/` 下，可以手工删除。
 
 共享文件系统时，安装器还会在完成页核对各节点能否看到彼此写入的探针文件。看不到时只提示（不回滚），这通常说明各节点挂载的不是同一个文件系统，请检查后再创建 cluster-lake 库。
 
+[[dbinstall-metadata]]
+==== DuckLake 元数据库
+
+所有 `cluster-lake` 库共用 `shared.metadata` 中的一套设置，`type` 选择类型：
+
+[cols="1,3,2",options="header"]
+|===
+| `type` | 说明 | 要填写的字段
+
+| `moraine`（缺省）
+| 元数据直接存放在共享存储上，不需要数据库服务。节点之间选出一个主节点提交写入，其他节点通过它的元数据服务端口（`database.server.restPort`）访问
+| `path`、`restToken`，都可以不填
+
+| `postgres`
+| 已有的 PostgreSQL，每个节点直接读写
+| `url`、`password`
+
+| `quack`
+| 已有的 Quack 服务，每个节点直接读写
+| `url`、`password`（token）
+
+| `sqlite`、`duckdb`
+| 节点上的一个文件，只能用于一个节点的集群
+| `path`
+|===
+
+[cols="1,4",options="header"]
+|===
+| 字段 | 说明
+
+| `url` | PostgreSQL：`postgres:dbname=库名 host=主机 port=5432?user=用户`；Quack：`quack:主机:端口`。口令不要写在连接串里
+| `password` | PostgreSQL 的口令，或 Quack 的 token
+| `path` | SQLite、DuckDB：节点上存放元数据文件的目录，每个库用其中的 `<库名>/`。moraine：元数据的根路径，不填时用 `<storage.path>/_moraine/`
+| `restToken` | moraine 主节点用它验证其他节点的访问
+|===
+
+例如使用 PostgreSQL：
+
+[source,yaml]
+----
+shared:
+  metadata:
+    type: postgres
+    url: "postgres:dbname=lake host=10.0.0.60 port=5432?user=slackerdb"
+    password: ${env:LAKE_META_PASSWORD}
+----
+
+* PostgreSQL 和 Quack：每个库使用以库名命名的 schema（`dbserver.conf` 的 `ducklake_metadata_schema`），dbserver 的系统 lake 使用 `slackerdb_sys_<库名>`，互不干扰。元数据库的用户需要有创建 schema 的权限。
+* moraine 与共享文件系统（`storage.type: fs`）一起使用时只能有一个节点；多个节点请用 S3。
+* 安装包里要有所选类型的 DuckDB 扩展，没有时会提示。Windows 的安装包可以不带 moraine，所以有 Windows 节点时缺省类型是 `postgres`。
+* 没有写 `type` 但写了 `url` 的响应文件，类型按 `url` 判断。
+* 已经创建的库不能更换元数据库类型。
+
+**测试连接**：选择 moraine 以外的类型时，Web 向导的这一页有“测试连接”按钮。PostgreSQL 和 Quack：先检查每个节点能否连上它的端口，再在运行安装器的机器上用安装包里的 DuckDB 实际登录一次；SQLite 和 DuckDB：检查节点上的目录是否可写。
+
 [[dbinstall-secrets]]
 ==== 敏感值
 
-S3 密钥和元数据库口令是密码字段：
+S3 密钥、元数据库口令和 token 是密码字段：
 
+* 节点的登录密码和私钥口令同样处理。
 * 响应文件里可以写成 `${env:变量名}`，执行前 `export` 对应的环境变量。
 * 安装器保存的响应文件（Web 向导的“保存响应文件”、增删节点后的 `.new.yaml`）里**不会**出现明文。加载时还没有填的敏感值需要补上：可以填明文，也可以写 `${env:变量名}`。
 * 在节点上，含口令的 `dbserver.conf` 和含 S3 凭据的服务环境变量文件 `service/<服务名>.env` 权限都是 600。S3 凭据不写进 systemd unit 文件（unit 在 `/etc/systemd/system/` 下，所有用户可读）。
@@ -245,7 +360,7 @@ S3 密钥和元数据库口令是密码字段：
 ----
 operation: createDatabase
 install:                           # 与安装时相同
-  mode: local
+  mode: standalone
   dir: /opt/slackerdb
   components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
 database:
@@ -273,9 +388,10 @@ database:
 
 | `name` | | 库名：小写字母开头，只含小写字母、数字和下划线，最长 63 个字符（`cluster-lake` 最长 49 个字符）。`memory`、`sys`、`system`、`temp` 等保留名和以 `slackerdb_sys` 开头的名字不能用
 | `type` | `standalone` | 实例类型，见 <<dbinstall-chapter>> 开头的表格
-| `nodes` | 全部节点 | 部署在哪些节点上。`standalone` 和 `standalone-lake` 必须指定一个节点
+| `nodes` | 全部节点 | 部署在哪些节点上（主机名）。有多个节点时，`standalone` 和 `standalone-lake` 必须指定一个节点
 | `server.port` | 4309 | dbserver 的服务端口（`port`）
 | `server.portX` | 4310 | dbserver 的管理端口（`port_x`，HTTP 管理与数据服务接口）
+| `server.restPort` | 4311 | moraine 元数据库：主节点在这个端口上向其他节点提供元数据，节点之间要能访问。每个库各用一个端口
 | `server.dataDir` | `/var/lib/slackerdb`（Windows：`C:\slackerdb-data`） | 单机类型的数据目录；已有内容保留
 | `server.memoryLimit` | DuckDB 默认值 | DuckDB 的 `memory_limit`，如 `8G`、`512M` 或 `60%`
 | `server.jvmOpts` | `-Xms4g -Xmx4g` | dbserver 的 JVM 参数，只能是以 `-` 开头、以空格分隔的选项，不能含引号
@@ -319,7 +435,7 @@ service/                 服务定义与环境变量文件（JVM 参数、S3 凭
 ----
 operation: alterDatabase
 install:
-  mode: local
+  mode: standalone
   dir: /opt/slackerdb
   components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
 database:
@@ -343,7 +459,7 @@ database:
 ----
 operation: dropDatabase
 install:
-  mode: local
+  mode: standalone
   dir: /opt/slackerdb
   components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
 database:
@@ -355,7 +471,7 @@ database:
 
 删除前需要确认：Web 向导会弹出确认，终端执行时要加 `--yes`。
 
-=== 增删集群节点
+=== 增删节点
 
 ==== 添加节点
 
@@ -364,20 +480,21 @@ database:
 operation: addNodes
 install:
   mode: cluster
-  nodes: [10.0.0.11, 10.0.0.12]    # 已有节点
-  ssh:
-    user: slacker
-    keyFile: ~/.ssh/id_ed25519
-  dir: /opt/slackerdb
+  # nodes 等与安装时相同，写已有的节点
   components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
 shared:
   # 与安装时相同
 cluster:
-  addNodes: [10.0.0.13]            # 新节点
+  addNodes:                        # 新节点，每个节点单独设置
+    - host: 10.0.0.13
+      os: linux
+      user: slacker
+      keyFile: ~/.ssh/id_ed25519
+      dir: /opt/slackerdb
   referenceNode: 10.0.0.11         # 从这个节点读取数据库定义；不写时用第一个节点
 ----
 
-新节点与已有节点使用相同的 SSH 用户、密钥、安装目录和组件。安装器在新节点上安装程序、验证共享存储，然后按参考节点上的定义复建全部 `cluster-lake` 数据库，并启动服务。单机类型的库只属于原来的节点，不会复建。
+新节点使用与已有节点相同的组件。安装器在新节点上安装程序、验证共享存储，然后按参考节点上的定义复建全部 `cluster-lake` 数据库，并启动服务。单机类型的库只属于原来的节点，不会复建。
 
 成功后写出 `<原名>.new.yaml`，其中 `install.nodes` 已包含新节点。
 
@@ -388,11 +505,10 @@ cluster:
 operation: removeNodes
 install:
   mode: cluster
-  nodes: [10.0.0.11, 10.0.0.12, 10.0.0.13]
-  ssh:
-    user: slacker
-    keyFile: ~/.ssh/id_ed25519
-  dir: /opt/slackerdb
+  nodes:                           # 与安装时相同，每个节点的其他设置从略
+    - host: 10.0.0.11
+    - host: 10.0.0.12
+    - host: 10.0.0.13
   components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
 cluster:
   removeNodes: [10.0.0.13]
@@ -416,14 +532,14 @@ cluster:
 ./install.sh --uninstall --install-dir /opt/slackerdb --yes                 # 卸载，保留数据目录
 ./install.sh --uninstall --install-dir /opt/slackerdb --remove-data --yes   # 同时删除数据目录
 ./install.sh --uninstall --install-dir /opt/slackerdb                       # 不加 --yes：只列出计划，不做改动
-./install.sh --uninstall -f install-cluster.yaml --yes                      # 集群：用安装时的响应文件，在每个节点上卸载
+./install.sh --uninstall -f install-cluster.yaml --yes                      # 多个节点：用安装时的响应文件，在每个节点上卸载
 ----
 
 卸载依次停止并注销安装时登记的全部服务（含各数据库的服务）、处理数据目录、删除安装目录。只处理带安装标记的目录。数据目录默认保留，只有明确加 `--remove-data` 才删除。
 
-集群卸载用安装时的响应文件（或保存的响应文件）：安装器从中取节点、SSH 登录和程序目录，连上全部节点后在每个节点上卸载；有节点连不上时整体不执行。数据库服务一并注销；共享存储和 DuckLake 元数据库里的数据不动，需要时自行清理。只想去掉部分节点时用 `removeNodes`。
+有本机以外的节点时，用安装时的响应文件（或保存的响应文件）卸载：安装器从中取每个节点的登录和程序目录，连上全部节点后在每个节点上卸载；有节点连不上时整体不执行。数据库服务一并注销；共享存储和 DuckLake 元数据库里的数据不动，需要时自行清理。只想去掉部分节点时用 `removeNodes`。
 
-Web 向导里也可以卸载：欢迎页下方点“卸载…”，从响应文件填入（或手工填写）程序目录、节点和 SSH 登录后，先“预演”再“卸载”。勾选“同时删除数据目录”时，要输入程序目录才能确认。
+Web 向导里也可以卸载：欢迎页下方点“卸载…”，从响应文件填入（或手工填写）程序目录和节点后，先“预演”再“卸载”。勾选“同时删除数据目录”时，要输入程序目录才能确认。
 
 [[dbinstall-checks]]
 === 豁免警告
@@ -439,17 +555,10 @@ checks:
 
 === 已知限制
 
-* 集群的所有节点平台相同，不能混用 Linux 和 Windows。Windows 节点的集群安装还没有在真实机器上验证过；WinSW 服务也还没有在真实的 Windows 服务管理器中完整验证过注册和启动。
+* Windows 节点的集群安装，以及 Linux 与 Windows 节点混合的集群，还没有在真实机器上验证过；WinSW 服务也还没有在真实的 Windows 服务管理器中完整验证过注册和启动。
 * Windows 节点上的共享存储探针以 SSH 登录用户运行，而服务以 LocalSystem 运行：探针通过不代表服务一定能访问共享文件系统，请确认共享已允许各节点的计算机账户。
-* 不能部署 moraine 集群，见本章开头的说明。
 * S3 只支持 DuckDB 能从环境变量读取的设置（`AWS_*`、`DUCKDB_S3_ENDPOINT`、`DUCKDB_S3_USE_SSL`），`url_style` 等其他选项不能配置。
 * dbproxy 通过组播发现后端，节点之间必须允许组播。
 * 内存和磁盘检查用的是固定阈值（内存 8 GB 只警告，磁盘 2 GB），不按数据库的内存设置计算。
 * 不检查各节点的时钟是否同步，请自行配置 NTP。
 * 共享文件系统的跨节点可见性只在完成页提示，不会回滚。
-
-=== 制作安装包
-
-发布人员如何准备 JDK、DuckDB 离线扩展、WinSW 并打出安装包，见 <<dbinstall-release-chapter>>。
-
-开发、测试和代码结构见源码中的 `dbInstall/README.md`，设计见 `docs/DBINSTALL-DESIGN.md`。

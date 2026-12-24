@@ -3,7 +3,7 @@
 # All data is kept. Run with --yes in the terminal.
 operation: dropDatabase
 install:
-  mode: local
+  mode: standalone
   dir: /opt/slackerdb
   components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
 database:

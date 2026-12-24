@@ -26,7 +26,7 @@ public class DeploymentInfoPage extends InstallerPage {
         StringBuilder sb = new StringBuilder(msg("page.info.message"));
         Map<String, Inventory> inv;
         try {
-            inv = Nodes.inventories(hosts(), getString(Keys.DIR));
+            inv = Nodes.inventories(hosts());
         } catch (RuntimeException e) {
             setMessage(sb + "\n" + e.getMessage());
             return;

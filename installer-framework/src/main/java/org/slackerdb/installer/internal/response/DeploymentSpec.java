@@ -25,6 +25,11 @@ public class DeploymentSpec {
 
     private SshSpec ssh;
 
+    /** 节点自己的 SSH 登录、程序目录；没有的节点用 {@link #ssh}、{@link #installDir}。 */
+    private final Map<String, SshSpec> nodeSsh = new LinkedHashMap<>();
+
+    private final Map<String, String> nodeDirs = new LinkedHashMap<>();
+
     private List<String> nodes = new ArrayList<>();
 
     private Map<String, List<String>> roles = new LinkedHashMap<>();
@@ -57,6 +62,32 @@ public class DeploymentSpec {
 
     public void setMode(Mode mode) {
         this.mode = mode;
+    }
+
+    public SshSpec sshOf(String node) {
+        return nodeSsh.getOrDefault(node, ssh);
+    }
+
+    public String installDirOf(String node) {
+        return nodeDirs.getOrDefault(node, installDir);
+    }
+
+    /** 全部 SSH 登录设置（用来隐藏日志里的口令）。 */
+    public List<SshSpec> allSsh() {
+        List<SshSpec> out = new ArrayList<>(nodeSsh.values());
+        if (ssh != null) {
+            out.add(ssh);
+        }
+        return out;
+    }
+
+    public void setNode(String node, SshSpec login, String dir) {
+        if (login != null) {
+            nodeSsh.put(node, login);
+        }
+        if (dir != null) {
+            nodeDirs.put(node, dir);
+        }
     }
 
     public String getPlatform() {

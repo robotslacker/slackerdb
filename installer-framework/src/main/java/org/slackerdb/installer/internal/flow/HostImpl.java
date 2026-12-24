@@ -13,9 +13,17 @@ import java.util.List;
 public final class HostImpl implements Host {
 
     private final Target target;
+    private final java.util.function.Supplier<String> installDir;
 
-    public HostImpl(Target target) {
+    /** @param installDir 取值时才计算：节点连上之后还可以修改程序目录 */
+    public HostImpl(Target target, java.util.function.Supplier<String> installDir) {
         this.target = target;
+        this.installDir = installDir;
+    }
+
+    @Override
+    public String installDir() {
+        return installDir.get();
     }
 
     public Target target() {
@@ -111,6 +119,11 @@ public final class HostImpl implements Host {
     @Override
     public boolean isPortInUse(int port) {
         return target.probe().isPortListening(port);
+    }
+
+    @Override
+    public String connectError(String host, int port) {
+        return TcpProbe.connect(this, host, port);
     }
 
     @Override

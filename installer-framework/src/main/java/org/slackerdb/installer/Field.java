@@ -4,6 +4,7 @@ import org.slackerdb.installer.internal.i18n.I18n;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /**
  * 页面上的一个输入项，同时也是响应文件里的一个变量。由页面的 {@code addXxxField} 创建，可以链式设置：
@@ -21,10 +22,14 @@ public final class Field {
 
     public enum Type {
         TEXT, TEXTAREA, INTEGER, PORT, BOOLEAN, CHOICE, DIRECTORY, FILE, SIZE, PASSWORD, LIST,
+        /** 节点列表，每一项是 {@link Node}（主机、操作系统、登录、程序目录）。 */
+        NODES,
         /** 一段说明文字，不是变量。 */
         LABEL,
         /** 小标题，不是变量。 */
-        SECTION
+        SECTION,
+        /** 按钮（如“测试连接”），不是变量；终端模式不使用。 */
+        BUTTON
     }
 
     private final String key;
@@ -41,12 +46,14 @@ public final class Field {
     private Integer max;
     private Predicate<Variables> visibleWhen;
     private final Map<String, String> choices = new LinkedHashMap<>();
+    private final Map<String, String> aliases = new LinkedHashMap<>();
+    private Supplier<Result> handler;
 
     Field(String key, String label, Type type) {
         this.key = key;
         this.label = label;
         this.type = type;
-        this.required = type != Type.BOOLEAN && type != Type.LABEL && type != Type.SECTION;
+        this.required = type != Type.BOOLEAN && isValue();
         if (type == Type.PORT) {
             min = 1;
             max = 65535;
@@ -136,6 +143,27 @@ public final class Field {
         return this;
     }
 
+    /** 选项的旧写法：响应文件里写 {@code old} 时当作 {@code value}，之后保存的响应文件写 {@code value}。 */
+    public Field alias(String old, String value) {
+        aliases.put(old, value);
+        return this;
+    }
+
+    /** 选项的现行写法；不是旧写法时原样返回。 */
+    public String canonical(String value) {
+        return aliases.getOrDefault(value, value);
+    }
+
+    Field handler(Supplier<Result> h) {
+        this.handler = h;
+        return this;
+    }
+
+    /** 点按钮时执行的操作（只有 BUTTON 有）。 */
+    public Supplier<Result> getHandler() {
+        return handler;
+    }
+
     public String getKey() {
         return key;
     }
@@ -183,9 +211,9 @@ public final class Field {
         return type == Type.PASSWORD;
     }
 
-    /** 是变量（LABEL、SECTION 不是）。 */
+    /** 是变量（LABEL、SECTION、BUTTON 不是）。 */
     public boolean isValue() {
-        return type != Type.LABEL && type != Type.SECTION;
+        return type != Type.LABEL && type != Type.SECTION && type != Type.BUTTON;
     }
 
     public Integer getMin() {

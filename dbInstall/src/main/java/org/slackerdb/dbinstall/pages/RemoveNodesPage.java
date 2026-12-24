@@ -31,10 +31,7 @@ public class RemoveNodesPage extends FormPage {
 
     @Override
     public Result validate() {
-        if (!isCluster()) {
-            return Result.error(Keys.REMOVE_NODES, msg("page.addNodes.needCluster"));
-        }
-        List<String> nodes = getList(Keys.NODES);
+        List<String> nodes = getNodes();
         List<String> remove = getList(Keys.REMOVE_NODES);
         for (String n : remove) {
             if (!nodes.contains(n)) {
@@ -47,7 +44,7 @@ public class RemoveNodesPage extends FormPage {
         }
         Map<String, Inventory> inv;
         try {
-            inv = Nodes.inventories(hosts(), getString(Keys.DIR));
+            inv = Nodes.inventories(hosts());
         } catch (RuntimeException e) {
             return Result.error(Keys.NODES, e.getMessage());
         }

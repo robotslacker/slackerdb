@@ -37,8 +37,15 @@ public final class Keys {
     public static final String STORAGE_REGION = "shared.storage.region";
     public static final String STORAGE_ACCESS_KEY = "shared.storage.accessKey";
     public static final String STORAGE_SECRET_KEY = "shared.storage.secretKey";
+    /** {@link MetaType} 的值；响应文件没写时按连接串判断。 */
+    public static final String META_TYPE = "shared.metadata.type";
     public static final String META_URL = "shared.metadata.url";
     public static final String META_PASSWORD = "shared.metadata.password";
+
+    /** sqlite / duckdb：元数据文件所在目录；moraine：catalog 的根路径（可以不填）。 */
+    public static final String META_PATH = "shared.metadata.path";
+    /** moraine：节点之间 REST 访问用的 token（可以不填）。 */
+    public static final String META_REST_TOKEN = "shared.metadata.restToken";
 
     // 控制台（dbdesk）
     public static final String CONSOLE_PORT = "console.port";
@@ -56,6 +63,8 @@ public final class Keys {
     public static final String DROP_NODES = "database.dropNodes";
     public static final String SERVER_PORT = "database.server.port";
     public static final String SERVER_PORTX = "database.server.portX";
+    /** cluster-lake + moraine：主节点向其他节点提供元数据服务的端口。 */
+    public static final String SERVER_REST_PORT = "database.server.restPort";
     public static final String SERVER_DATADIR = "database.server.dataDir";
     public static final String SERVER_MEMORY = "database.server.memoryLimit";
     public static final String SERVER_JVM = "database.server.jvmOpts";
@@ -70,8 +79,8 @@ public final class Keys {
     // 页面之间传递、不写入响应文件的内部状态（没有声明为字段，所以不会被保存）
     /** addNodes：从参考节点读出的集群数据库定义（instance.yaml 文本，按库名分隔）。 */
     public static final String INTERNAL_REFERENCE = "_internal.referenceInstances";
-    /** addNodes：合并新节点之前的节点列表。 */
-    public static final String INTERNAL_BASE_NODES = "_internal.baseNodes";
+    /** addNodes：已经合并进 install.nodes 的新节点（主机名）。 */
+    public static final String INTERNAL_MERGED_NODES = "_internal.mergedNodes";
     /** alterDatabase：已经从节点读入当前值的库名。 */
     public static final String INTERNAL_ALTER_LOADED = "_internal.alterLoaded";
     /** alterDatabase：修改前的定义（instance.yaml 文本），用来判断哪些项变了。 */

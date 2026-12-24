@@ -109,6 +109,21 @@ public final class PayloadStore {
         return out;
     }
 
+    /** 把 common 与平台包中选中的文件解到本机目录（保持相对路径）。 */
+    public void extract(String platformId, java.util.function.Predicate<String> filter, Path dir) {
+        for (Optional<Path> archive : List.of(commonArchive(), platformArchive(platformId))) {
+            if (archive.isEmpty() || entries(archive.get()).stream().noneMatch(e -> !e.directory() && filter.test(e.path()))) {
+                continue;
+            }
+            verify(archive.get());
+            try {
+                TarIndex.extract(archive.get(), filter, dir);
+            } catch (IOException e) {
+                throw new IllegalStateException(I18n.t("payload.readFailed", archive.get().getFileName(), e.getMessage()), e);
+            }
+        }
+    }
+
     private void addFiles(Path archive, Map<String, Long> out) {
         for (TarEntry e : entries(archive)) {
             if (!e.directory()) {

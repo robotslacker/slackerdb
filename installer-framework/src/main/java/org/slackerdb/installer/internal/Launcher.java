@@ -129,7 +129,7 @@ public final class Launcher {
             return null;
         }
         if (dirOverride != null) {
-            form.dir(dirOverride);
+            form.overrideDir(dirOverride);
         }
         List<String> problems = form.problems();
         if (!problems.isEmpty()) {

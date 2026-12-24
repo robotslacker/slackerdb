@@ -136,11 +136,12 @@ public final class Plan {
     public Map<String, List<String>> describe(PlanContext ctx) {
         Map<String, List<String>> out = new LinkedHashMap<>();
         for (String node : nodes(ctx.deployment())) {
+            PlanContext nodeCtx = ctx.forNode(node);
             List<String> lines = new ArrayList<>();
             for (Step s : stepsFor(node)) {
                 String d;
                 try {
-                    d = s.describe(ctx);
+                    d = s.describe(nodeCtx);
                 } catch (RuntimeException e) {
                     d = s.id();
                 }

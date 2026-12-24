@@ -1,0 +1,18 @@
+占位文件：这里需要放实际的 ducklake.duckdb_extension（与本文件同目录，去掉 .placeholder 后缀）。
+本文件只是说明，不会打进安装包；放好实际文件后不用删除它。
+
+内容：DuckDB v2.0.1 的 ducklake 扩展（linux_amd64），用于DuckLake（standalone-lake、cluster-lake）。
+      版本必须与 dbserver 内置的 DuckDB 完全一致，DuckDB 升级后要换成新版本的文件（pack.sh 会检查）。
+来源：https://extensions.duckdb.org/v2.0.1/linux_amd64/ducklake.duckdb_extension.gz
+放法：下载后解压（不能直接放 .gz）。在源码根目录执行：
+  curl -fsSL https://extensions.duckdb.org/v2.0.1/linux_amd64/ducklake.duckdb_extension.gz | gunzip > dbInstall/resource/extensions/linux_amd64/ducklake.duckdb_extension
+
+----------------------------------------------------------------------
+Placeholder: the real ducklake.duckdb_extension belongs here (same directory, without the .placeholder suffix).
+This file is only a description and is never packed; keep it when the real file is in place.
+
+What:  the ducklake extension of DuckDB v2.0.1 (linux_amd64), used for DuckLake (standalone-lake, cluster-lake).
+       The version must match the DuckDB built into dbserver exactly; replace the file after a DuckDB upgrade (pack.sh checks it).
+Where: https://extensions.duckdb.org/v2.0.1/linux_amd64/ducklake.duckdb_extension.gz
+How:   download and decompress it (the .gz itself does not work). In the source root:
+  curl -fsSL https://extensions.duckdb.org/v2.0.1/linux_amd64/ducklake.duckdb_extension.gz | gunzip > dbInstall/resource/extensions/linux_amd64/ducklake.duckdb_extension

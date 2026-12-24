@@ -9,7 +9,8 @@ import org.slackerdb.installer.internal.target.TargetPaths;
 import java.util.List;
 
 /**
- * 程序目录页：选择程序安装目录。变量：{@code install.dir}。
+ * 程序目录页：选择程序安装目录。变量：{@code install.dir}，用于没有自己程序目录的节点（{@link Node#dir()}）；
+ * 每个节点都有自己的目录时不显示这个字段，只执行检查。
  *
  * <p>下一步前，在<b>每台</b>目标机上依次调用 {@link #checkUid(Host)} 与 {@link #checkAccess(Host, String)}。
  * 默认的 checkAccess 检查：</p>
@@ -41,7 +42,8 @@ public class SelectSoftwareTargetPage extends InstallerPage {
 
     public SelectSoftwareTargetPage() {
         setMessage(I18n.t("page.target.message"));
-        dir = addDirectoryField(DIR, I18n.t("page.target.dir")).defaultValueFrom(() -> isWindows() ? "C:\\" + getProductId() : "/opt/" + getProductId());
+        dir = addDirectoryField(DIR, I18n.t("page.target.dir")).defaultValueFrom(() -> isWindows() ? "C:\\" + getProductId() : "/opt/" + getProductId())
+                .visibleWhen(v -> flow().nodeList().isEmpty() || flow().nodeList().stream().anyMatch(n -> n.dir() == null));
     }
 
     @Override
@@ -64,6 +66,9 @@ public class SelectSoftwareTargetPage extends InstallerPage {
 
     /** 检查目录能否安装。重载时建议先调用 {@code super.checkAccess(host, dir)}。 */
     public Result checkAccess(Host host, String dir) {
+        if (!host.isWindows() && dir.matches("[A-Za-z]:.*")) {
+            return Result.error(DIR, I18n.t("page.target.windowsPath", dir));
+        }
         CheckResult r = Checks.checkInstallDir(((HostImpl) host).target(), TargetPaths.normalize(dir), host.platform(), getProductId());
         if (!r.passed()) {
             return Result.error(DIR, r.actual() + (r.hint() == null ? "" : I18n.t("common.hintSuffix", r.hint())));
@@ -78,13 +83,12 @@ public class SelectSoftwareTargetPage extends InstallerPage {
 
     @Override
     public List<Result> frameworkChecks() {
-        String d = getTargetDirectory();
         Result r = onEachHost(h -> {
             Result uid = checkUid(h);
             if (uid != null && uid.isError()) {
                 return uid;
             }
-            Result access = checkAccess(h, d);
+            Result access = checkAccess(h, h.installDir());
             if (access != null && !access.isOk()) {
                 return access;
             }

@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
-# SlackerDB 的打包校验（pack.sh 调用）：离线 DuckDB 扩展必须与 dbserver 打包的 DuckDB 版本一致，否则直接失败。
+# SlackerDB 的打包校验（pack.sh 调用）：离线 DuckDB 扩展必须齐全，且与 dbserver 打包的 DuckDB 版本、目标平台一致，否则直接失败。
+# 版本和平台从扩展文件末尾的元数据读取，发布者不用按版本建目录：
+#   <RESOURCE_DIR>/extensions/<linux_amd64|linux_arm64|windows_amd64>/*.duckdb_extension
+# 打进包里时整理成 DuckDB 的 extension_directory 结构：extensions/v<版本>/<平台>/*.duckdb_extension
 #
-# pack.sh 提供的环境变量：HOST、TARGETS（空格分隔）、RESOURCE_DIR、COMMON_DIR（解开的 dist）、STAGE、PACK_LANG（zh/en）。
+# pack.sh 提供的环境变量：HOST、TARGETS（空格分隔）、RESOURCE_DIR、COMMON_DIR（解开的 dist）、STAGE、
+# PAYLOAD_DIR（即将打进平台 payload 的副本）、PACK_LANG（zh/en）。
 # 无法从 jar 中识别 DuckDB 版本时，可以用 DUCKDB_VERSION=2.0.1 指定。
 set -euo pipefail
 
@@ -33,53 +37,95 @@ if [ -z "$version" ]; then
 fi
 echo "pack-hook: $(t "dbserver 使用 DuckDB v$version" "dbserver uses DuckDB v$version")"
 
+version="${version#v}"
+
+REQUIRED="httpfs ducklake postgres_scanner sqlite_scanner quack autocomplete"
+
 ext_use() {
     case "$1" in
         httpfs) t "访问 S3、读写加密库" "S3 access, encrypted databases" ;;
         ducklake) t "DuckLake（standalone-lake、cluster-lake）" "DuckLake (standalone-lake, cluster-lake)" ;;
         postgres_scanner) t "PostgreSQL 元数据库" "PostgreSQL metadata databases" ;;
+        sqlite_scanner) t "SQLite 元数据库" "SQLite metadata databases" ;;
+        quack) t "Quack 元数据库" "Quack metadata databases" ;;
+        moraine) t "moraine 元数据库（安装时的默认类型）" "moraine metadata databases (the default when installing)" ;;
         # dbDesk SQL 控制台的补全与格式化（sql_auto_complete / duckdb_format_sql，D7）
         autocomplete) t "dbDesk SQL 控制台的补全和格式化" "completion and formatting in the dbDesk SQL console" ;;
     esac
 }
 
+# 扩展文件末尾的元数据：从文件尾往前第 $2 字节起的 32 字节，不足的部分是 \0
+#   288 = 标志（固定为 4），320 = 平台，352 = DuckDB 版本，416 = ABI（C_STRUCT 的扩展不绑定 DuckDB 版本）
+footer() { tail -c "$2" "$1" | head -c 32 | LC_ALL=C tr -cd '[:print:]'; }
+
 # 有问题的全部报告完再失败
 problems=0
 problem() { problems=$((problems + 1)); echo "pack-hook: $(t "$1" "$2")" >&2; }
 
+check_extension() {   # <文件> <平台>
+    local file="$1" plat="$2" v
+    if [ "$(footer "$file" 288)" != 4 ]; then
+        problem "$file 不是 DuckDB 扩展（下载不完整，或没有解压）" "$file is not a DuckDB extension (incomplete download, or still compressed)"
+        return
+    fi
+    v="$(footer "$file" 320)"
+    [ "$v" = "$plat" ] || problem "$file 是 $v 平台的扩展，这个目录要放 $plat 平台的" "$file is built for $v, this directory is for $plat"
+    v="$(footer "$file" 352)"
+    [ "$(footer "$file" 416)" = C_STRUCT ] || [ "$v" = "v$version" ] ||
+        problem "$file 是 DuckDB $v 的扩展，dbserver 使用 v${version}，请换成同版本的文件" "$file is built for DuckDB $v but dbserver uses v$version, replace it with one of that version"
+}
+
 for p in $TARGETS; do
     plat="$(duckdb_platform "$p")"
-    dir="$RESOURCE_DIR/$p/extensions"
-    want="$dir/v$version/$plat"
+    dir="$RESOURCE_DIR/extensions/$plat"
     before=$problems
     lacking=""
-    for ext in httpfs ducklake postgres_scanner autocomplete; do
-        file="$want/$ext.duckdb_extension"
+    # 旧的资源目录里还有文件：提示移动命令，不重复给出下载方法
+    old="$RESOURCE_DIR/$p/extensions/v$version/$plat"
+    # Windows 上没有 moraine 也能用其他类型的元数据库，只提示
+    for ext in $REQUIRED moraine; do
+        file="$dir/$ext.duckdb_extension"
         [ ! -f "$file" ] || continue
         if [ -f "$file.gz" ]; then
             problem "$file.gz 还没有解压：执行 gunzip \"$file.gz\"" "$file.gz is still compressed: run gunzip \"$file.gz\""
             continue
         fi
+        if [ -f "$old/$ext.duckdb_extension" ]; then
+            problem "缺少 $file" "missing $file"
+            t "     准备：文件还在旧的目录里，移过来：mv \"$old/$ext.duckdb_extension\" \"$dir/\"" \
+              "     How:  the file is still in the old directory, move it: mv \"$old/$ext.duckdb_extension\" \"$dir/\"" >&2
+            continue
+        fi
+        if [ "$ext" = moraine ] && [ "$p" = windows-x64 ]; then
+            echo "pack-hook: $(t "提示：没有 ${file}，Windows 节点不能使用 moraine 元数据库" "note: no $file, Windows nodes cannot use moraine metadata")"
+            continue
+        fi
         problem "缺少 $file" "missing $file"
         t "     内容：DuckDB v$version 的 $ext 扩展（${plat}），用途：$(ext_use "$ext")" \
           "     What: extension $ext of DuckDB v$version ($plat), used for $(ext_use "$ext")" >&2
-        lacking="$lacking $ext"
+        if [ "$ext" = moraine ]; then
+            t "     准备：使用 SlackerDB 的 moraine 分支构建的文件，见 $file.placeholder" \
+              "     How:  use the file built from SlackerDB's moraine branch, see $file.placeholder" >&2
+        else
+            lacking="$lacking $ext"
+        fi
     done
     if [ -n "$lacking" ]; then
         {
-            t "     准备：在能联网的机器上下载并解压到上面的位置，可以直接执行：" "     How:  download and decompress them to the paths above on a machine with internet access:"
-            echo "       mkdir -p \"$want\""
-            echo "       for e in$lacking; do curl -fsSL https://extensions.duckdb.org/v$version/$plat/\$e.duckdb_extension.gz | gunzip > \"$want/\$e.duckdb_extension\"; done"
+            t "     准备${lacking}：在能联网的机器上下载并解压，可以直接执行：" "     How to get$lacking: download and decompress them on a machine with internet access:"
+            echo "       mkdir -p \"$dir\""
+            echo "       for e in$lacking; do curl -fsSL https://extensions.duckdb.org/v$version/$plat/\$e.duckdb_extension.gz | gunzip > \"$dir/\$e.duckdb_extension\"; done"
         } >&2
     fi
-    # 其他版本的目录里只有占位文件时不算（不会打进包里）
-    for other in "$dir"/*; do
-        [ -e "$other" ] && [ "$other" != "$dir/v$version" ] || continue
-        case "$other" in *.placeholder) continue ;; esac
-        [ -n "$(find "$other" ! -type d ! -name '*.placeholder' ! -name .DS_Store | head -n 1 || true)" ] || continue
-        problem "$other 与 dbserver 的 DuckDB 版本不符，请删除（$dir 下只能有 v${version}）" \
-            "$other does not match the DuckDB version of dbserver, delete it (only v$version may be in $dir)"
+    for file in "$dir"/*.duckdb_extension; do
+        [ ! -f "$file" ] || check_extension "$file" "$plat"
     done
-    [ $problems -gt $before ] || echo "pack-hook: $(t "$p 扩展 OK" "$p extensions OK") ($(find "$want" ! -type d ! -name '*.placeholder' | wc -l | tr -d ' '))"
+    [ $problems -eq $before ] || continue
+    # 整理成 extension_directory 的结构（只动包里的副本）
+    work="$PAYLOAD_DIR/$p/extensions"
+    rm -rf "$work"
+    mkdir -p "$work/v$version/$plat"
+    cp "$dir"/*.duckdb_extension "$work/v$version/$plat/"
+    echo "pack-hook: $(t "$p 扩展 OK" "$p extensions OK") ($(ls "$work/v$version/$plat" | wc -l | tr -d ' '))"
 done
 [ $problems -eq 0 ]

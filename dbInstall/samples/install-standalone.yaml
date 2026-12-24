@@ -1,0 +1,19 @@
+# 单机安装：缺省装在运行安装器的这台机器上。之后用 create-database.yaml 创建数据库。
+# Standalone installation, by default on the machine running the installer. Then create a database with create-database.yaml.
+operation: install
+install:
+  mode: standalone
+  # 装到其他机器：列出节点，local 是本机，可以去掉。各节点相互独立，只是都装上软件。
+  # Other machines: list the nodes; local is this machine and may be left out. The nodes are independent.
+  # nodes:
+  #   - local
+  #   - host: 10.0.0.11
+  #     os: linux                  # linux | windows
+  #     user: slacker
+  #     keyFile: ~/.ssh/id_ed25519
+  #     dir: /opt/slackerdb
+  dir: /opt/slackerdb
+  components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
+console:
+  port: 8080
+  jvmOpts: "-Xms1g -Xmx1g"

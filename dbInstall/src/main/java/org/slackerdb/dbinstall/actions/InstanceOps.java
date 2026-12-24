@@ -37,6 +37,7 @@ final class InstanceOps {
      */
     static boolean create(ActionContext ctx, Instance want, SharedSettings shared) {
         NodeLayout l = new NodeLayout(ctx.installDir(), ctx.isWindows());
+        checkMetadata(ctx, l, want, shared);
         Instance have = Inventory.read(ctx).get(want.name());
         if (have != null) {
             if (have.sameDefinition(want)) {
@@ -51,6 +52,10 @@ final class InstanceOps {
         ctx.mkdirs(l.logDir(want.name()));
         if (want.dataDir() != null) {
             ctx.createDataDirectory(want.dataDir());
+        }
+        if (want.type() == org.slackerdb.dbinstall.DbType.CLUSTER_LAKE && shared.metaType().isFile()) {
+            // DuckDB 和 SQLite 不会自己建目录
+            ctx.createDataDirectory(shared.metaDir(want.name()));
         }
         writePrivate(ctx, l.serverConf(want.name()), ConfFiles.serverConf(want, l, shared));
         if (want.proxyEnabled()) {
@@ -67,6 +72,22 @@ final class InstanceOps {
                 want.createdAt(LocalDateTime.now().withNano(0).toString()).render());
         ctx.log(Messages.get("action.db.created", want.name(), want.port()));
         return true;
+    }
+
+    /** 库的元数据库类型要与响应文件一致（否则会写出指向另一个元数据库的配置），需要的扩展要在本节点上。 */
+    private static void checkMetadata(ActionContext ctx, NodeLayout l, Instance i, SharedSettings shared) {
+        if (i.type() != org.slackerdb.dbinstall.DbType.CLUSTER_LAKE) {
+            return;
+        }
+        if (!i.sameMetadataType(shared.metaType())) {
+            throw new IllegalStateException(Messages.get("page.database.metadataType", i.name(),
+                    i.metadataType() == null ? "postgres / quack" : i.metadataType().value(), shared.metaType().value()));
+        }
+        for (String ext : shared.metaType().extensions()) {
+            if (!Jars.hasExtension(ctx, l, ext)) {
+                throw new IllegalStateException(Messages.get("action.extensionMissing", ext, l.extensionsDir()));
+            }
+        }
     }
 
     /** 停止并注销服务，把实例配置移到 databases/.dropped/&lt;db&gt;-&lt;时间戳&gt;/。数据目录、共享存储上的数据都不动。 */
@@ -94,6 +115,7 @@ final class InstanceOps {
      */
     static boolean alter(ActionContext ctx, Instance have, Instance want, SharedSettings shared) {
         NodeLayout l = new NodeLayout(ctx.installDir(), ctx.isWindows());
+        checkMetadata(ctx, l, have, shared);
         Instance next = have.withChanges(want);
         if (next.sameDefinition(have)) {
             ctx.log(Messages.get("action.db.unchanged", have.name()));
@@ -125,9 +147,9 @@ final class InstanceOps {
         return true;
     }
 
-    /** dbserver 服务的环境变量：cluster-lake 时带上 S3 凭据。 */
+    /** dbserver 服务的环境变量：cluster-lake 时带上 S3 凭据和 moraine 的 token。 */
     static Map<String, String> env(Instance i, SharedSettings shared) {
-        return i.type() == org.slackerdb.dbinstall.DbType.CLUSTER_LAKE ? shared.storageEnv() : Map.of();
+        return i.type() == org.slackerdb.dbinstall.DbType.CLUSTER_LAKE ? shared.serverEnv() : Map.of();
     }
 
     /** 本节点 dbdesk 的连接列表与 databases/ 对齐（6.1）。本节点没有配置 dbdesk 时不处理。 */

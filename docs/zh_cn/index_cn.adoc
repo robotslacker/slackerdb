@@ -46,8 +46,6 @@ include::17-多节点与集群.adoc[]
 
 include::18-dbInstall安装与管理.adoc[]
 
-include::19-制作dbInstall安装包.adoc[]
-
 include::20-Flink写入.adoc[]
 
 include::21-数据同步.adoc[]

@@ -31,11 +31,12 @@ public final class UninstallAction implements Action<UninstallSpec> {
 
     @Override
     public void validate(UninstallSpec spec, ValidationErrors errors) {
-        String dir = spec.getDeployment().getInstallDir();
-        if (dir == null || dir.isBlank()) {
+        java.util.List<String> dirs = new java.util.ArrayList<>();
+        spec.getDeployment().targetNodes().forEach(n -> dirs.add(spec.getDeployment().installDirOf(n)));
+        if (dirs.stream().anyMatch(d -> d == null || d.isBlank())) {
             errors.add("deployment.installDir", I18n.t("uninstall.noDir"),
                     org.slackerdb.installer.internal.response.FieldError.Kind.MISSING);
-        } else if (TargetPaths.isRoot(dir)) {
+        } else if (dirs.stream().anyMatch(TargetPaths::isRoot)) {
             errors.add("deployment.installDir", I18n.t("check.installDir.root"),
                     org.slackerdb.installer.internal.response.FieldError.Kind.FORMAT);
         }

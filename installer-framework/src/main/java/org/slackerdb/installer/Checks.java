@@ -13,7 +13,8 @@ import java.util.OptionalLong;
 import java.util.function.Function;
 
 /**
- * 常用的安装前检查。参数可以是字面值，也可以是变量 key（如 {@code "db.port"}、{@code "install.dir"}）。
+ * 常用的安装前检查。参数可以是字面值，也可以是变量 key（如 {@code "db.port"}、{@code "install.dir"}，
+ * 后者取每个节点自己的程序目录）。
  *
  * <pre>
  * addCheck(Checks.diskSpace("install.dir", "2GB"));
@@ -61,7 +62,7 @@ public final class Checks {
         }
         SystemCheck[] self = new SystemCheck[1];
         self[0] = of("disk.space", I18n.t("check.disk.title"), h -> {
-            String dir = value(self[0], dirOrKey);
+            String dir = SelectSoftwareTargetPage.DIR.equals(dirOrKey) ? h.installDir() : value(self[0], dirOrKey);
             long free = h.freeSpace(dir);
             if (free < 0) {
                 return Result.error(I18n.t("check.disk.unknownFor", dir));

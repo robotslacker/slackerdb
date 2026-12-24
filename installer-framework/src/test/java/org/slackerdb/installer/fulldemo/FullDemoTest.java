@@ -252,6 +252,102 @@ class FullDemoTest {
         assertTrue(run.nodeSucceeded("n2"));
     }
 
+    static final String STANDALONE_NODES = CLUSTER.replace("mode: cluster", "mode: standalone");
+
+    @Test
+    void standaloneOnOtherNodes() {
+        TestRun run = t.run(STANDALONE_NODES);
+        assertEquals(0, run.exitCode(), run::toString);
+        assertTrue(run.nodeSucceeded("n1") && run.nodeSucceeded("n2"), run.output());
+    }
+
+    @Test
+    void standaloneOnThisMachineAndAnotherNode() {
+        TestRun run = t.run(STANDALONE_NODES.replace("[n1, n2]", "[local, n1]"));
+        assertEquals(0, run.exitCode(), run::toString);
+        assertTrue(run.nodeSucceeded("local") && run.nodeSucceeded("n1"), run.output());
+        TestRun un = t.uninstall(STANDALONE_NODES.replace("[n1, n2]", "[local, n1]"), false, false);
+        assertEquals(0, un.exitCode(), un::toString);
+        assertFalse(un.exists("demo"), un.output());
+    }
+
+    /** 每个节点有自己的登录和程序目录。 */
+    static final String OWN_SETTINGS = LOCAL.replace("mode: local", """
+            mode: standalone
+              nodes:
+                - host: n1
+                  os: linux
+                  port: 2201
+                  user: alice
+                  password: ${env:N1_PW}
+                  dir: ${root}/one
+                - host: n2
+                  user: bob
+                  keyFile: ~/.ssh/bob
+                  keyPassphrase: plain-pass-77
+                  dir: ${root}/two
+                - n3""");
+
+    @Test
+    void everyNodeHasItsOwnLoginAndDirectory() {
+        t.env("N1_PW", "pw-of-n1-55");
+        TestRun run = t.run(OWN_SETTINGS);
+        assertEquals(0, run.exitCode(), run::toString);
+        assertTrue(run.exists("one/bin/demo") && run.exists("two/bin/demo") && run.exists("demo/bin/demo"), run.output());
+        assertTrue(run.read("one/service/demo-server.service").contains("/one/")
+                && run.read("two/service/demo-server.service").contains("/two/"), "服务按各自的目录生成");
+        assertFalse(run.output().contains("pw-of-n1-55") || run.output().contains("plain-pass-77"), run.output());
+
+        var n1 = t.login("n1");
+        assertEquals("alice/2201/pw-of-n1-55", n1.getUser() + "/" + n1.getPort() + "/" + n1.getPassword());
+        var n2 = t.login("n2");
+        assertEquals("bob/22/~/.ssh/bob/plain-pass-77",
+                n2.getUser() + "/" + n2.getPort() + "/" + n2.getPrivateKey() + "/" + n2.getPassphrase());
+        assertEquals(System.getProperty("user.name"), t.login("n3").getUser());
+
+        TestRun un = t.uninstall(OWN_SETTINGS, false, false);
+        assertEquals(0, un.exitCode(), un::toString);
+        assertFalse(un.exists("one") || un.exists("two") || un.exists("demo"), un.output());
+    }
+
+    @Test
+    void savedNodesKeepSettingsButNoPlainSecrets() {
+        String saved = t.saved(OWN_SETTINGS);
+        assertTrue(saved.contains("password: ${env:N1_PW}") || saved.contains("password: \"${env:N1_PW}\""), saved);
+        assertTrue(saved.contains("- n3\n") && saved.contains("user: bob") && saved.contains("port: 2201"), saved);
+        assertFalse(saved.contains("plain-pass-77"), saved);
+        assertTrue(t.validate(saved).stream().noneMatch(p -> p.contains("host")), saved);
+    }
+
+    @Test
+    void wrongNodeSettingsAreReported() {
+        t.env("N1_PW", "x1234");
+        TestRun os = t.run(OWN_SETTINGS.replace("os: linux", "os: windows"));
+        assertEquals(1, os.exitCode(), os::toString);
+        assertTrue(os.output().contains("操作系统是 Windows，连接后识别为 linux-x64"), os.output());
+        TestRun key = t.run(OWN_SETTINGS.replace("port: 2201", "prot: 2201"));
+        assertTrue(key.exitCode() == 1 && key.output().contains("prot"), key.output());
+        TestRun port = t.run(OWN_SETTINGS.replace("port: 2201", "port: abc"));
+        assertTrue(port.exitCode() == 1 && port.output().contains("abc"), port.output());
+        TestRun dir = t.run(OWN_SETTINGS.replace("dir: ${root}/two", "dir: relative/two"));
+        assertTrue(dir.exitCode() == 1 && dir.output().contains("relative/two"), dir.output());
+        assertFalse(dir.exists("one"));
+    }
+
+    @Test
+    void missingEnvironmentVariableOfNodeIsReported() {
+        TestRun run = t.run(OWN_SETTINGS);
+        assertEquals(1, run.exitCode(), run::toString);
+        assertTrue(run.output().contains("N1_PW"), run.output());
+    }
+
+    @Test
+    void clusterNeedsNodes() {
+        TestRun run = t.run(LOCAL.replace("mode: local", "mode: cluster"));
+        assertEquals(1, run.exitCode(), run::toString);
+        assertTrue(run.output().contains("install.nodes"), run.output());
+    }
+
     @Test
     void unreachableNodeIsReportedByNodesPage() {
         t.unreachable("n2");
@@ -307,7 +403,8 @@ class FullDemoTest {
         assertTrue(saved.contains("敏感值未保存"), saved);
         assertTrue(saved.contains("port: 7000"), saved);
         assertFalse(saved.contains("passwordConfirm"), "确认密码不保存");
-        assertFalse(saved.contains("nodes"), "本机模式不写节点页的字段");
+        assertTrue(saved.contains("mode: standalone"), "旧写法 local 保存为 standalone\n" + saved);
+        assertFalse(saved.contains("ssh"), "只有本机时不写 SSH 登录\n" + saved);
     }
 
     @Test
@@ -647,7 +744,7 @@ class FullDemoTest {
         t.env("NODE_PW", "pw-in-env-88");
         assertEquals(0, t.run(yaml).exitCode());
         String[] shown = new String[1];
-        TestRun run = t.uninstallFromWizard(yaml, f -> shown[0] = f.password(), false);
+        TestRun run = t.uninstallFromWizard(yaml, f -> shown[0] = f.nodes().getFirst().password(), false);
         assertEquals("${env:NODE_PW}", shown[0], "表单上显示引用，不显示展开后的口令");
         assertEquals(0, run.exitCode(), run::toString);
         assertFalse(run.output().contains("pw-in-env-88"), run.output());

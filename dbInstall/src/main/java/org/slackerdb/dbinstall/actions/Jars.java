@@ -24,6 +24,18 @@ final class Jars {
         return find(ctx, l, "slackerdb-dbserver-", "-standalone.jar");
     }
 
+    /** 本节点的离线扩展目录里有没有 {@code name}（{@code extensions/v<版本>/<平台>/<name>.duckdb_extension}）。 */
+    static boolean hasExtension(ActionContext ctx, NodeLayout l, String name) {
+        for (String version : ctx.list(l.extensionsDir())) {
+            for (String platform : ctx.list(l.path("extensions/" + version))) {
+                if (ctx.exists(l.path("extensions/" + version + "/" + platform + "/" + name + ".duckdb_extension"))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     static String proxy(ActionContext ctx, NodeLayout l) {
         return find(ctx, l, "slackerdb-dbproxy-", "-standalone.jar");
     }

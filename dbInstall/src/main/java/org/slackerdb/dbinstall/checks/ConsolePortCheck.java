@@ -28,7 +28,7 @@ public class ConsolePortCheck extends SystemCheck {
         if (port == null || !host.isPortInUse(port)) {
             return Result.ok();
         }
-        NodeLayout l = new NodeLayout(getString(Keys.DIR), host.isWindows());
+        NodeLayout l = new NodeLayout(host.installDir(), host.isWindows());
         if (host.exists(l.deskEnv()) && host.readText(l.deskEnv()).contains("DBDESK_PORT=" + port + "\n")) {
             return Result.ok();
         }

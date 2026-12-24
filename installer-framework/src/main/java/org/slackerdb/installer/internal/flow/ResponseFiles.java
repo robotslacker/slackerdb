@@ -2,6 +2,7 @@ package org.slackerdb.installer.internal.flow;
 
 import org.slackerdb.installer.internal.i18n.I18n;
 import org.slackerdb.installer.Field;
+import org.slackerdb.installer.Node;
 import org.slackerdb.installer.internal.ProductInfo;
 import org.slackerdb.installer.internal.engine.Redactor;
 import org.slackerdb.installer.internal.response.EnvRefs;
@@ -83,6 +84,9 @@ public final class ResponseFiles {
                     comment = I18n.t("rsp.secretNotSaved");
                 }
             }
+            if (f.getType() == Field.Type.NODES && v instanceof java.util.Collection<?> c) {
+                v = c.stream().map(Node::parse).map(n -> nodeValue(n, mode)).toList();
+            }
             if (mode == Mode.SAMPLE) {
                 comment = sampleComment(f);
             } else if (v == null && comment == null) {
@@ -118,6 +122,36 @@ public final class ResponseFiles {
         }
         sb.append(YamlEmitter.emit(root));
         return sb.toString();
+    }
+
+    /** 只有主机名时写成一个字符串，否则写成映射；敏感值的处理与密码字段相同。 */
+    private static Object nodeValue(Node n, Mode mode) {
+        if (!n.hasSettings()) {
+            return n.host();
+        }
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("host", n.host());
+        putIfSet(m, "os", n.os());
+        putIfSet(m, "port", n.port());
+        putIfSet(m, "user", n.user());
+        putIfSet(m, "password", secret(n.password(), mode));
+        putIfSet(m, "keyFile", n.keyFile());
+        putIfSet(m, "keyPassphrase", secret(n.keyPassphrase(), mode));
+        putIfSet(m, "dir", n.dir());
+        return m;
+    }
+
+    private static void putIfSet(Map<String, Object> m, String key, Object v) {
+        if (v != null) {
+            m.put(key, v);
+        }
+    }
+
+    private static Object secret(String v, Mode mode) {
+        if (v == null || EnvRefs.isRef(v)) {
+            return v;
+        }
+        return mode == Mode.PREVIEW ? Redactor.MASK : new YamlEmitter.Commented(null, I18n.t("rsp.secretNotSaved"));
     }
 
     private static String sampleComment(Field f) {

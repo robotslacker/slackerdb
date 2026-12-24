@@ -16,10 +16,21 @@ public final class PlanContext {
 
     private final InstallerRuntime runtime;
     private final ActionSpec spec;
+    private final String node;
 
     public PlanContext(InstallerRuntime runtime, ActionSpec spec) {
+        this(runtime, spec, null);
+    }
+
+    private PlanContext(InstallerRuntime runtime, ActionSpec spec, String node) {
         this.runtime = runtime;
         this.spec = spec;
+        this.node = node;
+    }
+
+    /** 说明某个节点上的步骤时用：程序目录是这个节点的。 */
+    PlanContext forNode(String n) {
+        return new PlanContext(runtime, spec, n);
     }
 
     public InstallerRuntime runtime() {
@@ -39,7 +50,7 @@ public final class PlanContext {
     }
 
     public String installDir() {
-        return TargetPaths.normalize(deployment().getInstallDir());
+        return TargetPaths.normalize(deployment().installDirOf(node));
     }
 
     public String installPath(String relative) {

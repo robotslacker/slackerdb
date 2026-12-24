@@ -5,11 +5,17 @@
 operation: addNodes
 install:
   mode: cluster
-  nodes: [10.0.0.11, 10.0.0.12]
-  ssh:
-    user: slacker
-    keyFile: ~/.ssh/id_ed25519
-  dir: /opt/slackerdb
+  nodes:
+    - host: 10.0.0.11
+      os: linux
+      user: slacker
+      keyFile: ~/.ssh/id_ed25519
+      dir: /opt/slackerdb
+    - host: 10.0.0.12
+      os: linux
+      user: slacker
+      keyFile: ~/.ssh/id_ed25519
+      dir: /opt/slackerdb
   components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
 shared:
   storage:
@@ -19,11 +25,15 @@ shared:
     region: us-east-1
     accessKey: ${env:S3_ACCESS_KEY}
     secretKey: ${env:S3_SECRET_KEY}
-  metadata:
-    url: "postgres:dbname=lake host=10.0.0.60 port=5432?user=slackerdb"
-    password: ${env:LAKE_META_PASSWORD}
+  metadata:                        # 与安装时相同 / same as at installation
+    type: moraine
 console:
   port: 8080
 cluster:
-  addNodes: [10.0.0.13]
+  addNodes:
+    - host: 10.0.0.13
+      os: linux
+      user: slacker
+      keyFile: ~/.ssh/id_ed25519
+      dir: /opt/slackerdb
   referenceNode: 10.0.0.11

@@ -34,7 +34,7 @@ public class DbFinishPage extends FinishPage {
             }
             case REMOVE_NODES -> {
                 List<String> removed = getList(Keys.REMOVE_NODES);
-                set(Keys.NODES, new ArrayList<>(getList(Keys.NODES).stream().filter(n -> !removed.contains(n)).toList()));
+                set(Keys.NODES, new ArrayList<>(getNodeList(Keys.NODES).stream().filter(n -> !removed.contains(n.host())).toList()));
                 set(Keys.REMOVE_NODES, null);
                 setResponseFileChanged();
             }
@@ -47,14 +47,15 @@ public class DbFinishPage extends FinishPage {
         }
     }
 
+    /** 重启命令；Linux 与 Windows 节点混合时两种都给出，Windows 的程序目录可能各不相同。 */
     private String restartCommand(String db) {
-        if (!isWindows()) {
-            return "sudo systemctl restart slackerdb-" + db + "-server slackerdb-" + db + "-proxy";
+        java.util.Set<String> out = new java.util.LinkedHashSet<>();
+        for (Host h : hosts()) {
+            out.add(h.isWindows() ? new org.slackerdb.dbinstall.model.NodeLayout(h.installDir(), true)
+                    .path("service/slackerdb-" + db + "-server.exe") + " restart"
+                    : "sudo systemctl restart slackerdb-" + db + "-server slackerdb-" + db + "-proxy");
         }
-        String dir = getString(Keys.DIR);
-        String exe = new org.slackerdb.dbinstall.model.NodeLayout(dir, true)
-                .path("service/slackerdb-" + db + "-server.exe");
-        return exe + " restart";
+        return String.join("\n", out);
     }
 
     /**

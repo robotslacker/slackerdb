@@ -2,6 +2,7 @@ package org.slackerdb.dbinstall.pages;
 
 import org.slackerdb.dbinstall.DbType;
 import org.slackerdb.dbinstall.Keys;
+import org.slackerdb.dbinstall.MetaType;
 import org.slackerdb.dbinstall.Operation;
 import org.slackerdb.dbinstall.Targets;
 import org.slackerdb.dbinstall.model.Instance;
@@ -30,13 +31,17 @@ public class DatabasePage extends FormPage {
                 .help(msg("page.database.type.help"))
                 .visibleWhen(v -> op(v) == Operation.CREATE_DATABASE);
         addListField(Keys.DB_NODES, msg("page.database.nodes")).optional().help(msg("page.database.nodes.help"))
-                .visibleWhen(v -> op(v) == Operation.CREATE_DATABASE && cluster(v));
+                .visibleWhen(v -> op(v) == Operation.CREATE_DATABASE && severalNodes(v));
         addListField(Keys.DROP_NODES, msg("page.database.dropNodes")).optional().help(msg("page.database.dropNodes.help"))
-                .visibleWhen(v -> op(v) == Operation.DROP_DATABASE && cluster(v));
+                .visibleWhen(v -> op(v) == Operation.DROP_DATABASE && severalNodes(v));
     }
 
     static Operation op(Variables v) {
         return Operation.of(v.getString(Keys.OPERATION));
+    }
+
+    private static boolean severalNodes(Variables v) {
+        return cluster(v) || v.getList(Keys.NODES).size() > 1;
     }
 
     static boolean cluster(Variables v) {
@@ -66,9 +71,9 @@ public class DatabasePage extends FormPage {
         if (Instance.RESERVED.contains(name)) {
             return Result.error(Keys.DB_NAME, msg("page.database.name.reserved", name));
         }
-        List<String> nodes = getList(Keys.NODES);
+        List<String> nodes = getNodes();
         List<String> targets = Targets.of(op, this::getList);
-        if (isCluster() && targets != null) {
+        if (targets != null) {
             String key = op == Operation.DROP_DATABASE ? Keys.DROP_NODES : Keys.DB_NODES;
             for (String n : targets) {
                 if (!nodes.contains(n)) {
@@ -78,18 +83,25 @@ public class DatabasePage extends FormPage {
         }
         Map<String, Inventory> inv;
         try {
-            inv = Nodes.inventories(hosts(), getString(Keys.DIR));
+            inv = Nodes.inventories(hosts());
         } catch (RuntimeException e) {
             return Result.error(Keys.DIR, e.getMessage());
         }
         Instance existing = Nodes.find(inv, name);
+        if (existing != null && isCluster() && op != Operation.DROP_DATABASE) {
+            MetaType want = SharedStoragePage.type(vars());
+            if (!existing.sameMetadataType(want)) {
+                return Result.error(Keys.DB_NAME, msg("page.database.metadataType", name,
+                        existing.metadataType() == null ? "postgres / quack" : existing.metadataType().value(), want.value()));
+            }
+        }
         switch (op) {
             case CREATE_DATABASE -> {
                 DbType type = DbType.of(getString(Keys.DB_TYPE)).orElse(DbType.STANDALONE);
                 if (type == DbType.CLUSTER_LAKE && !isCluster()) {
                     return Result.error(Keys.DB_TYPE, msg("page.database.type.needCluster"));
                 }
-                if (isCluster() && type.isSingleNode() && (targets == null || targets.size() != 1)) {
+                if ((isCluster() || nodes.size() > 1) && type.isSingleNode() && (targets == null || targets.size() != 1)) {
                     return Result.error(Keys.DB_NODES, msg("page.database.type.oneNode", msg("dbtype." + type.value())));
                 }
                 if (existing != null && existing.type() != type) {

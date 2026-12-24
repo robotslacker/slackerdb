@@ -42,6 +42,8 @@ public class SummaryPage extends InstallerPage {
                 } else if (f.getType() == Field.Type.CHOICE) {
                     String raw = getString(f.getKey());
                     v = f.getChoices().getOrDefault(raw, raw);
+                } else if (f.getType() == Field.Type.NODES) {
+                    v = String.join("; ", getNodeList(f.getKey()).stream().map(Node::describe).toList());
                 } else {
                     v = getString(f.getKey());
                 }

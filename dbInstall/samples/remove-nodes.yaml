@@ -5,11 +5,22 @@
 operation: removeNodes
 install:
   mode: cluster
-  nodes: [10.0.0.11, 10.0.0.12, 10.0.0.13]
-  ssh:
-    user: slacker
-    keyFile: ~/.ssh/id_ed25519
-  dir: /opt/slackerdb
+  nodes:
+    - host: 10.0.0.11
+      os: linux
+      user: slacker
+      keyFile: ~/.ssh/id_ed25519
+      dir: /opt/slackerdb
+    - host: 10.0.0.12
+      os: linux
+      user: slacker
+      keyFile: ~/.ssh/id_ed25519
+      dir: /opt/slackerdb
+    - host: 10.0.0.13
+      os: linux
+      user: slacker
+      keyFile: ~/.ssh/id_ed25519
+      dir: /opt/slackerdb
   components: [runtime, dbserver, dbproxy, dbdesk, dbcli]
 cluster:
   removeNodes: [10.0.0.13]

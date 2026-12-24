@@ -15,10 +15,10 @@ final class Nodes {
     }
 
     /** 每个节点上的实例（节点名 → 清单），按 hosts 的顺序。 */
-    static Map<String, Inventory> inventories(List<Host> hosts, String dir) {
+    static Map<String, Inventory> inventories(List<Host> hosts) {
         Map<String, Inventory> out = new LinkedHashMap<>();
         for (Host h : hosts) {
-            out.put(h.name(), Inventory.read(h, dir));
+            out.put(h.name(), Inventory.read(h, h.installDir()));
         }
         return out;
     }

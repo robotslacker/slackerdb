@@ -61,16 +61,71 @@ class ConfigTest {
     @Test
     void s3EnvironmentAndMetadata() {
         SharedSettings s = new SharedSettings("s3", "s3://b/p", "https://s3.local:9443", "eu-1", "ak", "sk",
-                "postgres:dbname=l host=h?user=u", "pw");
+                MetaType.POSTGRES, "postgres:dbname=l host=h?user=u", "pw", null, null);
         Map<String, String> env = s.storageEnv();
         assertEquals("s3.local:9443", env.get("DUCKDB_S3_ENDPOINT"));
         assertEquals("true", env.get("DUCKDB_S3_USE_SSL"));
         assertEquals("eu-1", env.get("AWS_REGION"));
-        assertEquals("postgres:dbname=l host=h?user=u&password=pw", s.ducklakeMeta());
+        assertEquals("postgres:dbname=l host=h?user=u&password=pw", s.ducklakeMeta("sales", 0));
         assertEquals("s3://b/p/sales/", s.ducklakePath("sales"));
-        SharedSettings fs = new SharedSettings("fs", "/mnt/lake/", null, null, null, null, "quack:m:1", null);
+        SharedSettings fs = new SharedSettings("fs", "/mnt/lake/", null, null, null, null, MetaType.QUACK, "quack:m:1", null, null, null);
         assertTrue(fs.storageEnv().isEmpty());
-        assertEquals("quack:m:1", fs.ducklakeMeta());
+        assertEquals("quack:m:1", fs.ducklakeMeta("sales", 0));
+    }
+
+    private static SharedSettings settings(String storage, String path, String endpoint, String region, MetaType type,
+                                           String metaPath) {
+        return new SharedSettings(storage, path, endpoint, region, null, null, type, null, null, metaPath, "tok");
+    }
+
+    @Test
+    void fileAndMoraineMetadata() {
+        SharedSettings m = settings("s3", "s3://b/p", "http://minio:9000/", null, MetaType.MORAINE, null);
+        assertEquals("moraine:s3://b/p/_moraine/hr/catalog?rest_port=4311", m.ducklakeMeta("hr", 4311));
+        assertEquals("us-east-1:http://minio:9000/b/p/hr/", m.ducklakePath("hr"));
+        assertEquals("tok", m.serverEnv().get("SLACKERDB_CLUSTER_REST_TOKEN"));
+        assertEquals("eu-1:https://s3.local/b/p/hr/",
+                settings("s3", "s3://b/p", "s3.local", "eu-1", MetaType.MORAINE, null).ducklakePath("hr"));
+        assertEquals("eu-1:s3://b/p/hr/", settings("s3", "s3://b/p", "", "eu-1", MetaType.MORAINE, null).ducklakePath("hr"));
+        SharedSettings fs = settings("fs", "/lake", null, null, MetaType.MORAINE, "/meta");
+        assertEquals("moraine:/meta/hr/catalog?rest_port=1", fs.ducklakeMeta("hr", 1));
+        assertEquals("/lake/hr/", fs.ducklakePath("hr"));
+        SharedSettings sqlite = settings("fs", "/lake", null, null, MetaType.SQLITE, "/meta");
+        assertEquals("sqlite:/meta/hr/catalog.sqlite", sqlite.ducklakeMeta("hr", 0));
+        assertEquals("/meta/hr/catalog.ducklake", settings("fs", "/lake", null, null, MetaType.DUCKDB, "/meta/").ducklakeMeta("hr", 0));
+        assertEquals("sqlite:D:\\meta\\hr\\catalog.sqlite",
+                settings("s3", "s3://b/p", null, null, MetaType.SQLITE, "D:\\meta").ducklakeMeta("hr", 0));
+        assertFalse(sqlite.serverEnv().containsKey("SLACKERDB_CLUSTER_REST_TOKEN"));
+    }
+
+    /** 支持类型切换之前的响应文件没有 shared.metadata.type：按连接串判断。 */
+    @Test
+    void metadataTypeOfOldResponseFiles() {
+        assertEquals(MetaType.POSTGRES, SharedSettings.fromVars(Map.of(Keys.META_URL, "postgres:dbname=x")::get).metaType());
+        assertEquals(MetaType.QUACK, SharedSettings.fromVars(Map.of(Keys.META_URL, "quack:h:1")::get).metaType());
+        assertEquals(MetaType.MORAINE, SharedSettings.fromVars(Map.<String, String>of()::get).metaType());
+    }
+
+    @Test
+    void metadataTypeInDefinition() {
+        Map<String, String> v = new HashMap<>(Map.of(Keys.DB_NAME, "hr", Keys.DB_TYPE, "cluster-lake",
+                Keys.SERVER_PORT, "5000", Keys.SERVER_PORTX, "5001", Keys.SERVER_REST_PORT, "5009"));
+        Instance moraine = Instance.parse(Instance.fromVars(v::get, Parameters.defaults()).render());
+        assertEquals(MetaType.MORAINE, moraine.metadataType());
+        assertEquals(List.of(5000, 5001, 5009), moraine.ports());
+        assertEquals(null, moraine.metadataSchema());
+        v.put(Keys.META_TYPE, "postgres");
+        Instance pg = Instance.fromVars(v::get, Parameters.defaults());
+        assertEquals("hr", pg.metadataSchema());
+        assertEquals(0, pg.restPort());
+        // 旧版本创建的 instance.yaml 没有类型
+        Instance old = Instance.parse(pg.render().replace("metadataType: postgres\n", ""));
+        assertEquals(null, old.metadataType());
+        assertTrue(old.sameDefinition(pg) && pg.sameDefinition(old));
+        assertTrue(old.sameMetadataType(MetaType.QUACK));
+        assertFalse(old.sameMetadataType(MetaType.MORAINE));
+        assertFalse(moraine.sameDefinition(pg));
+        assertFalse(pg.sameMetadataType(MetaType.QUACK));
     }
 
     @Test
@@ -78,6 +133,7 @@ class ConfigTest {
         Map<String, String> v = new HashMap<>(Map.of(Keys.DB_NAME, "hr", Keys.DB_TYPE, "cluster-lake",
                 Keys.SERVER_PORT, "5000", Keys.SERVER_PORTX, "5001", Keys.PARAMS + "threads", "4",
                 Keys.PROXY_ENABLED, "true", Keys.PROXY_PORT, "5002", Keys.PROXY_PORTX, "5003"));
+        v.put(Keys.META_TYPE, "quack");
         Instance i = Instance.fromVars(v::get, Parameters.defaults());
         Instance back = Instance.parse(i.render());
         assertTrue(i.sameDefinition(back));

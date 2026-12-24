@@ -104,7 +104,7 @@ public class NodeContext {
     }
 
     public String installDir() {
-        return TargetPaths.normalize(deployment().getInstallDir());
+        return TargetPaths.normalize(deployment().installDirOf(node()));
     }
 
     /** 安装目录下的路径。 */
