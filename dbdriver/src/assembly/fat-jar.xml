@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  dbdriver 主产物的内容：本模块的类 + 全部运行时依赖（与内置的 jar-with-dependencies 相同）。
+  只铺成目录 target/fat-jar，由 maven-jar-plugin 打成 slackerdb-dbdriver-<version>.jar：
+  让 assembly 自己去替换主产物，每次打包都会有警告。
+-->
+<assembly xmlns="http://maven.apache.org/ASSEMBLY/2.2.0"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+          xsi:schemaLocation="http://maven.apache.org/ASSEMBLY/2.2.0 http://maven.apache.org/xsd/assembly-2.2.0.xsd">
+    <id>fat-jar</id>
+    <formats>
+        <format>dir</format>
+    </formats>
+    <includeBaseDirectory>false</includeBaseDirectory>
+    <fileSets>
+        <fileSet>
+            <directory>${project.build.outputDirectory}</directory>
+            <outputDirectory>/</outputDirectory>
+        </fileSet>
+    </fileSets>
+    <dependencySets>
+        <dependencySet>
+            <outputDirectory>/</outputDirectory>
+            <useProjectArtifact>false</useProjectArtifact>
+            <unpack>true</unpack>
+            <!-- 依赖自带的模块声明不能进来：否则整个 jar 在模块路径上会被认成某个第三方模块（如 org.jspecify） -->
+            <unpackOptions>
+                <excludes>
+                    <exclude>**/module-info.class</exclude>
+                </excludes>
+            </unpackOptions>
+            <scope>runtime</scope>
+        </dependencySet>
+    </dependencySets>
+</assembly>
