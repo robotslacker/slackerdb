@@ -12,7 +12,7 @@
     与 deployment.xml / docs.xml 的分工：
       * deployment.xml —— 面向“拿来就跑”的使用者：standalone jar + conf + bin + 插件。
       * source.xml     —— 面向“拿来就改”的开发者：完整的多模块 Maven 工程。
-      * docs.xml       —— 面向只想要说明书的读者：README 与 dbcli 手册的 PDF。
+      * docs.xml       —— 面向只想要说明书的读者：中英文手册的 PDF。
     三者互不嵌套，平级放在 dist/ 下；发布包里不再塞各模块的 -sources.jar。
 
     约束与取舍：

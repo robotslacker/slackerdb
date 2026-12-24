@@ -16,8 +16,6 @@ Each index has a table of contents and includes the chapter files.
 
 * English manual: link:docs/en/index.adoc[docs/en/index.adoc]
 * Chinese manual: link:docs/zh_cn/index_cn.adoc[docs/zh_cn/index_cn.adoc]
-* dbcli user manual: link:dbcli/README.adoc[English] / link:dbcli/README-CN.adoc[Chinese]
-* macOS verification plan: link:docs/MACOS-VERIFICATION.md[docs/MACOS-VERIFICATION.md]
 
 PDFs are generated only with the `pdf` profile:
 
@@ -27,8 +25,6 @@ mvn -Ppdf -pl docs package
 # -> dist/slackerdb-docs_<version>.zip
 #    slackerdb-en.pdf
 #    slackerdb-zh_cn.pdf
-#    dbcli/README.pdf
-#    dbcli/README-CN.pdf
 ----
 
 == Quick start

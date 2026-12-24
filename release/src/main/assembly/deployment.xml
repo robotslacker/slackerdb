@@ -15,7 +15,7 @@
       * LICENSE 是发行物的一部分：源码包与发布包都必须带上，否则再分发时缺少许可声明。
       * 调度能力（ETL）已内置到 dbserver，不再以插件 JAR 分发，因此本包不再带 plugins/ 目录；
         第三方 PF4J 插件由部署方自行放置，并用 dbserver.conf 的 plugins_dir 指向它。
-      * 文档不在本包内：README 与 dbcli 手册的 PDF 统一由 slackerdb-docs_<version>.zip
+      * 文档不在本包内：中英文手册的 PDF 统一由 slackerdb-docs_<version>.zip
         交付（见 docs.xml），本包无论是否 -Ppdf 都不含任何 PDF。
       * 各模块 target/ 下的产物由本描述符逐个点名收取，不整目录拷贝。
 -->
@@ -213,10 +213,6 @@
             </includes>
             <fileMode>0755</fileMode>
         </fileSet>
-        <!--
-            dbcli 的中英文用户手册是 PDF，随文档包 slackerdb-docs_<version>.zip
-            的 dbcli/ 目录交付（见 docs.xml），不再塞进发布包。
-        -->
     </fileSets>
 
 </assembly>

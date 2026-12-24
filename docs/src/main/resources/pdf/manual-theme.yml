@@ -1,4 +1,4 @@
-# 全部 PDF 手册共用的版式：A4、双面印刷（media=prepress，见 docs/pom.xml）。
+# 中英文 PDF 手册共用的版式：A4、双面印刷（media=prepress，见 docs/pom.xml）。
 # 中文手册用 manual-cn-theme.yml，它在本文件基础上换字体和对齐方式。
 #
 # 注意：被继承主题里的派生值（例如 $base_font_size * 1.25）在继承时已经算好，
@@ -196,7 +196,7 @@ footnotes:
 
 # 奇数页（recto）在右、偶数页（verso）在左；章节名和页码始终放在外侧
 header:
-  # 只看第 1 级：主手册取章名，dbcli 手册（article）取一级标题
+  # 只看第 1 级：即章名
   sectlevels: 1
   height: 20mm
   font_size: 7.5

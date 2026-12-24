@@ -25,8 +25,7 @@
     #        （不含 git 历史，也不含任何编译产物）。解开后在该目录里
     #        执行同样的 maven 命令，即可从源码重新构建全部产物。
     #    slackerdb-docs_0.2.3.zip   （仅 -Ppdf 构建时生成）
-    #        文档包 —— 根目录是 slackerdb-en.pdf 与 slackerdb-zh_cn.pdf，
-    #        dbcli 手册（README.pdf / README-CN.pdf）在 dbcli/ 子目录下。
+    #        文档包 —— slackerdb-en.pdf 与 slackerdb-zh_cn.pdf。
 
     # 默认不构建 PDF，PDF 也不放进发布包，而是单独放在 slackerdb-docs_0.2.3.zip。
     # 需要生成时加 -Ppdf：

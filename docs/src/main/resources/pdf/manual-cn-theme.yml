@@ -1,4 +1,4 @@
-# 简体中文 PDF 主题：主手册与 dbcli 手册共用。版式和字体在 manual-theme.yml，这里只改对齐方式。
+# 简体中文 PDF 主题。版式和字体在 manual-theme.yml，这里只改对齐方式。
 extends: ./manual-theme.yml
 
 # 中文正文改用左对齐（ragged right）：默认主题是 base.text_align: justify，

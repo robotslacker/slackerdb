@@ -1,7 +1,0 @@
-== 路线图
-
-* **dbdesk**     已提供：SQL 控制台、仪表板、门户，见 <<dbdesk-chapter>>。后续：组件参数与筛选器绑定（回源过滤）。
-* **dbInstall**  已提供：离线安装包，Web 向导与响应文件两种方式，完成安装、增删集群节点、创建/修改/删除数据库，见 <<dbinstall-chapter>>。后续：部署 moraine 集群。
-* **dbflink-sinker** 已提供：Flink 2.x 的 exactly-once 追加写入，单机与 DuckLake 通用，见 <<flink-chapter>>。后续：upsert / changelog。
-
-…

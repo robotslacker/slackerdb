@@ -5,11 +5,9 @@
 
         slackerdb-en.pdf        工程主手册（英文，docs/en/index.adoc）
         slackerdb-zh_cn.pdf     工程主手册（中文，docs/zh_cn/index_cn.adoc）
-        dbcli/README.pdf        dbcli 用户手册（英文）
-        dbcli/README-CN.pdf     dbcli 用户手册（中文）
 
     不带顶层目录（includeBaseDirectory=false），与 slackerdb-dist / slackerdb-src 一致：
-    解压即得这四个文件。dbcli 手册放子目录，避免与工程主手册同名互相覆盖。
+    解压即得这两个文件。
 
     两份主手册都从 generated-docs/ 取出：docs/pom.xml 用 outputFile 把
     en/index.adoc 与 zh_cn/index_cn.adoc 固定输出为不同文件名，不会互相覆盖。
@@ -28,14 +26,6 @@
             <includes>
                 <include>slackerdb-en.pdf</include>
                 <include>slackerdb-zh_cn.pdf</include>
-            </includes>
-        </fileSet>
-        <fileSet>
-            <directory>${docs.dbcli.dir}</directory>
-            <outputDirectory>dbcli</outputDirectory>
-            <includes>
-                <include>README.pdf</include>
-                <include>README-CN.pdf</include>
             </includes>
         </fileSet>
     </fileSets>

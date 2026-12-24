@@ -1,11 +1,11 @@
 # PDF 手册的版式与字体
 
-本目录的东西只服务于 `docs/pom.xml` 里的 PDF 构建：主手册（`slackerdb-zh_cn.pdf`、`slackerdb-en.pdf`）
-和 dbcli 手册（`README-CN.pdf`、`README.pdf`），四本共用同一套版式。生成命令：`mvn -Ppdf -pl docs package`。
+本目录的东西只服务于 `docs/pom.xml` 里的 PDF 构建：`slackerdb-zh_cn.pdf` 和
+`slackerdb-en.pdf`，两本共用同一套版式。生成命令：`mvn -Ppdf -pl docs package`。
 
 版式：A4、双面印刷（`media=prepress`），内侧 25mm、外侧 20mm；正文 9pt（小五）、代码 7.5pt、表格 8pt。
 封面、目录（罗马数字页码）、正文（从 1 开始）；页眉是手册名和当前章名，页脚是版本和页码，奇偶页左右镜像。
-主手册每章从右页开始，因此会有空白页；dbcli 手册篇幅短，不分章起页。
+每章从右页开始，因此会有空白页。
 封面的版本取自 `project.version`，日期取自构建日期。
 
 | 文件 | 用途 |

@@ -103,8 +103,7 @@ import java.util.concurrent.TimeUnit;
                 "",
                 "Documentation:",
                 "  Inside a session, _HELP lists every command and _HELP <command> describes one.",
-                "  The user manual (README.adoc / README-CN.adoc, also shipped as PDF) covers the",
-                "  same ground."
+                "  The dbcli chapter of the SlackerDB user manual covers the same ground."
         },
         mixinStandardHelpOptions = true,
         versionProvider = CliVersionProvider.class,

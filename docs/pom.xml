@@ -14,7 +14,7 @@
     </parent>
 
     <!--
-        文档模块：把 docs/en/index.adoc、docs/zh_cn/index_cn.adoc 与 dbcli 用户手册渲染成 PDF，
+        文档模块：把 docs/en/index.adoc、docs/zh_cn/index_cn.adoc 渲染成 PDF，
         再打成一个文档包 dist/slackerdb-docs_<version>.zip。发行包（dist/src）不在
         这里，在 release 模块。
 
@@ -76,8 +76,6 @@
                     <!--
                         主手册以 docs/ 为源目录：入口文件与各章 .adoc 同在一个
                         语言目录下，include:: 相对于源目录解析。
-                        dbcli 手册在仓库根的 dbcli/ 下，由下面两个 execution 单独
-                        覆盖 sourceDirectory。
                     -->
                     <sourceDirectory>${project.basedir}</sourceDirectory>
                     <outputDirectory>${project.build.directory}/generated-docs</outputDirectory>
@@ -87,8 +85,8 @@
                         <require>${pdf.dir}/blank-pages.rb</require>
                     </requires>
                     <!--
-                        四本手册共用的版式属性；各 execution 只补充自己的部分（Maven 会合并）。
-                        prepress：双面印刷，奇偶页边距镜像；book 类型的主手册每章从右页（奇数页）开始。
+                        两本手册共用的版式属性；各 execution 只补充自己的部分（Maven 会合并）。
+                        prepress：双面印刷，奇偶页边距镜像；每章从右页（奇数页）开始。
                     -->
                     <attributes>
                         <pdf-theme>${pdf.dir}/manual-theme.yml</pdf-theme>
@@ -169,56 +167,6 @@
                             </attributes>
                         </configuration>
                     </execution>
-                    <!--
-                        dbcli 用户手册（中英双语）：源文件仍在仓库根的 dbcli/ 下，
-                        因此单独把 sourceDirectory 指回仓库根；主手册的源目录是 docs/。
-                        输出目录独立，避免 README.pdf 覆盖主手册；产物由 docs.xml
-                        放到文档包的 dbcli/ 目录。中文同样要换 CJK 主题。
-                    -->
-                    <execution>
-                        <id>generate-pdf-documentation-dbcli</id>
-                        <phase>prepare-package</phase>
-                        <goals>
-                            <goal>process-asciidoc</goal>
-                        </goals>
-                        <configuration>
-                            <sourceDirectory>${project.basedir}/..</sourceDirectory>
-                            <sourceDocumentName>dbcli/README.adoc</sourceDocumentName>
-                            <outputDirectory>${project.build.directory}/generated-docs-dbcli</outputDirectory>
-                            <attributes>
-                                <!-- 篇幅短：不分章起页，只加封面 -->
-                                <title-page></title-page>
-                                <toclevels>2</toclevels>
-                            </attributes>
-                        </configuration>
-                    </execution>
-                    <execution>
-                        <id>generate-pdf-documentation-dbcli-cn</id>
-                        <phase>prepare-package</phase>
-                        <goals>
-                            <goal>process-asciidoc</goal>
-                        </goals>
-                        <configuration>
-                            <sourceDirectory>${project.basedir}/..</sourceDirectory>
-                            <sourceDocumentName>dbcli/README-CN.adoc</sourceDocumentName>
-                            <outputDirectory>${project.build.directory}/generated-docs-dbcli</outputDirectory>
-                            <attributes>
-                                <pdf-theme>${pdf.dir}/manual-cn-theme.yml</pdf-theme>
-                                <scripts>cjk</scripts>
-                                <toc-title>目录</toc-title>
-                                <version-label>版本</version-label>
-                                <figure-caption>图</figure-caption>
-                                <table-caption>表</table-caption>
-                                <note-caption>说明</note-caption>
-                                <tip-caption>提示</tip-caption>
-                                <important-caption>重要</important-caption>
-                                <warning-caption>警告</warning-caption>
-                                <caution-caption>注意</caution-caption>
-                                <title-page></title-page>
-                                <toclevels>2</toclevels>
-                            </attributes>
-                        </configuration>
-                    </execution>
                 </executions>
             </plugin>
         </plugins>
@@ -228,9 +176,8 @@
         PDF profile：
           mvn -Ppdf package                       完整构建：dist 包 + src 包 + docs 包
           mvn -Ppdf -pl docs package              只重生成文档：只产出 docs 包
-        - 打开 asciidoctor，生成 slackerdb-en / slackerdb-zh_cn 与 dbcli 中英文 PDF；
-        - 把四个 PDF 收进 dist/slackerdb-docs_<version>.zip
-          （主手册在根，dbcli 手册在 dbcli/）。
+        - 打开 asciidoctor，生成 slackerdb-en / slackerdb-zh_cn 两个 PDF；
+        - 把它们收进 dist/slackerdb-docs_<version>.zip。
     -->
     <profiles>
         <profile>
@@ -238,7 +185,6 @@
             <properties>
                 <asciidoctor.skip>false</asciidoctor.skip>
                 <docs.main.dir>${project.build.directory}/generated-docs</docs.main.dir>
-                <docs.dbcli.dir>${project.build.directory}/generated-docs-dbcli</docs.dbcli.dir>
             </properties>
             <build>
                 <plugins>

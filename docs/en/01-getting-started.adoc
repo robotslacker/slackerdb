@@ -27,8 +27,7 @@ To deploy on servers (including clusters), use the offline installer dbInstall: 
     #        output). Unzip it and run the very same maven command inside to
     #        rebuild everything from source.
     #    slackerdb-docs_0.2.3.zip   (only when built with -Ppdf)
-    #        PDF documentation - slackerdb-en.pdf and slackerdb-zh_cn.pdf at the top level,
-    #        the dbcli manual (README.pdf / README-CN.pdf) under dbcli/.
+    #        PDF documentation - slackerdb-en.pdf and slackerdb-zh_cn.pdf.
 
     # PDF documentation is not built by default, and it is not packed into the
     # distribution package either: the PDFs ship in slackerdb-docs_0.2.3.zip.

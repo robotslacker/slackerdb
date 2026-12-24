@@ -1,7 +1,7 @@
 # dbcli 模块说明
 
 > 适用版本：0.2.3。本文说明 dbcli 的组成、运行方式与使用约定；完整命令手册见
-> `dbcli/README.adoc`（英文）与 `dbcli/README-CN.adoc`（中文）。
+> 用户手册的 dbcli 章节：`docs/en/12-dbcli.adoc`（英文）与 `docs/zh_cn/12-dbcli命令行客户端.adoc`（中文）。
 
 ## 1. 这个模块能做什么
 
@@ -34,7 +34,7 @@
 | `ssh`                 | SSH 远端命令与 SFTP                              |
 | `repl`                | 交互式控制台的取行与循环                                |
 | `daemon`              | 后台运行（`--daemon`）与 pid 文件                    |
-| `help`                | `_HELP` 文案（与 README 同源）                     |
+| `help`                | `_HELP` 文案（与手册 dbcli 章节同源）                     |
 | `common`              | 多个包共用的小类型（三目录模型 `DbcliPaths`、路径/数值解析、命令结果项） |
 
 每个包都有 `package-info.java`，说明该包的职责、阅读顺序与关键约定，建议从那里开始读。
@@ -127,9 +127,9 @@
 
 - **新增一条 `_` 命令**：语法（`src/main/antlr4/.../BaseParser.g4`）→ IR（`script/SqlIrVisitor`）→
   实现（`engine/command` 下一个类）→ 登记（`engine.command/CommandCatalog`）→ 文案
-  （`help/HelpCatalog` 与 README）→ 测试。
+  （`help/HelpCatalog` 与手册 dbcli 章节）→ 测试。
 - **新增结构命令（如 `_IF`/`_LOOP`）**：它不是叶子 `ScriptCommand`，不能只靠“一命令一类”；
-  需要同时改语法/IR、`engine.flow.ControlFlow`、`HelpCatalog`、两份 README 与
+  需要同时改语法/IR、`engine.flow.ControlFlow`、`HelpCatalog`、中英文手册的 dbcli 章节 与
   `CommandCatalogTest`（控制流名字由 `ControlFlow.commandNames()` 登记）。结构命令必须
   先想清楚“捕获期做什么、执行期做什么、错误如何恢复”，不要把它塞进命令实现的 `execute`。
 - **新增一个 `_SET` 选项**：在 `engine/SetOption` 中声明（默认值、类型、校验、落地点都在那里）。
