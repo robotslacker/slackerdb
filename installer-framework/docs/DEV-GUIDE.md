@@ -90,9 +90,10 @@ org.slackerdb.installer.internal           内部实现：产品不能用，可�
 - **翻页**：`next()` 调用 `passes(page, interactive)`：
   ```
   字段校验（只校验可见字段）→ page.validate() → page.frameworkChecks()
-  → 有 ERROR 停在本页 → 有 WARN 时 interactive 模式调用 confirm → page.onNext()
+  → 有 ERROR 停在本页 → 有 WARN 时 interactive 模式调用 confirm
+  → page.confirmation() 返回问题时 confirm → page.onNext()
   ```
-  - 加载响应文件后的"快进"（`fastForward`）用 `interactive=false`：不调用 `onNext`，警告不阻断，停在第一个有错误的页面。
+  - 加载响应文件后的"快进"（`fastForward`）用 `interactive=false`：不调用 `onNext`，警告不阻断，停在第一个有错误或 `confirmation()` 返回问题的页面。
 - **`PageStatus`**：每个页面的字段错误和页面消息，供界面显示。
 - **`Interaction`**：`confirm` / `message` 的实现。
   - Web 版（`WebSession.WebInteraction`）弹出对话框，阻塞后台线程等待回答。

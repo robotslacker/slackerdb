@@ -24,9 +24,9 @@ src/main/java/org/slackerdb/dbinstall/
 ├── pages/                   每页按 operation 决定是否显示
 │   OperationPage → DeploymentModePage → DbNodesPage → DbTargetPage → DbComponentsPage
 │   → SharedStoragePage → ConsolePage → DeploymentInfoPage → AddNodesPage / RemoveNodesPage
-│   → DatabasePage → DbServerPage → ProxyPage → DbCheckPage → SummaryPage → DbInstallPage → DbFinishPage
+│   → DatabasePage → DbServerPage → ProxyPage → DbCheckPage → DbSummaryPage → DbInstallPage → DbFinishPage
 ├── actions/                 每个动作按 operation 决定是否执行（DbInstallPage 里的顺序即执行顺序）
-├── checks/                  tmp.noexec、console.port、db.ports；OpCheck 让通用检查只在安装程序时执行
+├── checks/                  tmp.noexec、silo、ports（全部端口）；OpCheck 让通用检查只在安装程序时执行
 ├── model/                   Instance（instance.yaml）、Inventory（读节点上的 databases/）、Parameters、SharedSettings
 └── config/                  ConfFiles（生成 dbserver.conf / dbproxy.conf）、KvEditor（保留注释地改 conf）、DeskProfiles
 src/main/resources/

@@ -28,7 +28,8 @@ import java.util.Map;
  *   <li>没有 root/管理员权限时：注册与启动命令写入 root 脚本，安装结束时提示用户执行；不算失败。</li>
  *   <li>重复安装时更新服务定义并重启。</li>
  *   <li>安装失败时：本次注册的服务会被注销。</li>
- *   <li>如果流程中有 {@link ServiceOptionsPage}，会遵从用户在那一页的选择（是否注册、是否启动、运行用户）。</li>
+ *   <li>如果流程中有 {@link ServiceOptionsPage}，会遵从用户在那一页的选择（是否注册、是否启动、运行用户）；
+ *       用了 {@link SummaryPage#addStartOption} 时遵从摘要页上是否启动的选择。</li>
  * </ul>
  */
 public class ServiceAction extends InstallAction {
@@ -41,6 +42,7 @@ public class ServiceAction extends InstallAction {
     private final Map<String, String> env = new LinkedHashMap<>();
     private final List<String> after = new ArrayList<>();
     private boolean startAfterInstall = true;
+    private boolean alwaysStart;
     private String waitPort;
     private Duration waitTimeout = Duration.ofSeconds(60);
 
@@ -81,6 +83,11 @@ public class ServiceAction extends InstallAction {
         this.startAfterInstall = start;
     }
 
+    /** 不管用户是否选择“安装后立即启动”都启动：后面的安装步骤要用到这个服务时使用。 */
+    protected final void setAlwaysStart(boolean always) {
+        this.alwaysStart = always;
+    }
+
     /**
      * 启动后等待端口可连接。
      *
@@ -104,7 +111,11 @@ public class ServiceAction extends InstallAction {
         if (!super.describe().equals(getId()) || serviceName == null) {
             return super.describe();
         }
-        return I18n.t("action.service.describe", serviceName, (startAfterInstall ? I18n.t("action.service.andStart") : ""));
+        return I18n.t("action.service.describe", serviceName, (starts() ? I18n.t("action.service.andStart") : ""));
+    }
+
+    private boolean starts() {
+        return startAfterInstall && (alwaysStart || ServiceOptionsPage.isStartChosen());
     }
 
     @Override
@@ -130,8 +141,10 @@ public class ServiceAction extends InstallAction {
             b.after(after.toArray(String[]::new));
         }
         Steps.registerService(b.build()).execute(ctx.step());
-        boolean start = startAfterInstall && (!hasOptions || ctx.getBool(ServiceOptionsPage.START));
-        if (!start) {
+        if (!starts()) {
+            if (startAfterInstall) {
+                ctx.log(I18n.t("action.service.notStarted", serviceName));
+            }
             return;
         }
         Steps.startService(serviceName).execute(ctx.step());

@@ -74,7 +74,7 @@ public class RemoveNodesPage extends FormPage {
     }
 
     @Override
-    public boolean onNext() {
-        return confirm(msg("page.removeNodes.confirm", String.join(", ", getList(Keys.REMOVE_NODES))));
+    public String confirmation() {
+        return msg("page.removeNodes.confirm", String.join(", ", getList(Keys.REMOVE_NODES)));
     }
 }

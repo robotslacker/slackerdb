@@ -32,6 +32,7 @@ import java.util.function.Predicate;
  *   <li>调用 {@link #validate()}（你的业务规则）；</li>
  *   <li>执行默认页面自带的检查（如程序目录页的 {@code checkUid}/{@code checkAccess}，在每台目标机上各一次）；</li>
  *   <li>有 ERROR 停在本页并标出问题；只有 WARN 时询问是否继续；</li>
+ *   <li>{@link #confirmation()} 返回了问题时询问用户；</li>
  *   <li>调用 {@link #onNext()}，返回 false 停在本页。</li>
  * </ol>
  * <p>终端模式（{@code install.sh -f}）不显示界面，但按同样的顺序“虚拟地”走一遍所有页面，所以回调里只能根据变量和
@@ -82,6 +83,14 @@ public abstract class InstallerPage {
     /** 本页的业务校验。字段的必填和格式已经由框架检查过。 */
     public Result validate() {
         return Result.ok();
+    }
+
+    /**
+     * 继续之前要用户确认的问题；不需要确认时返回 null。校验通过后、{@link #onNext()} 之前询问，回答“否”停在本页。
+     * 加载响应文件后的快进也会停在需要确认的页面；终端模式要加 {@code --yes} 才继续。
+     */
+    public String confirmation() {
+        return null;
     }
 
     /** 校验都通过后调用；返回 false 停在本页（可以先调用 {@link #error(String)} 说明原因）。 */

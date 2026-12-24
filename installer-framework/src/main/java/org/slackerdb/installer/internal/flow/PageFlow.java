@@ -463,7 +463,7 @@ public final class PageFlow {
      * 一页的校验流水线。
      *
      * @param interactive 是否调用 onNext 并对警告询问；加载响应文件后的“快进”不调用 onNext，
-     *                    警告只留在页面上、不阻断
+     *                    警告只留在页面上、不阻断；有 confirmation() 时停在那一页
      */
     public boolean passes(InstallerPage page, boolean interactive) {
         PageStatus st = status(page);
@@ -488,6 +488,22 @@ public final class PageFlow {
             warnings.forEach(w -> sb.append("  · ").append(w.message()).append('\n'));
             sb.append(I18n.t("flow.continueAnyway"));
             if (!interaction.confirm(sb.toString())) {
+                return false;
+            }
+        }
+        String question;
+        try {
+            question = call(page::confirmation);
+        } catch (RuntimeException e) {
+            st.message(Result.error(rootMessage(e)));
+            return false;
+        }
+        if (question != null) {
+            if (!interactive) {
+                st.message(Result.warn(question));
+                return false;
+            }
+            if (!interaction.confirm(question)) {
                 return false;
             }
         }
@@ -784,13 +800,18 @@ public final class PageFlow {
 
     /** 可见页面上可见的数据目录字段（{@code .dataDirectory()}）的值。 */
     public List<String> dataDirectories() {
+        return dataDirectories(null);
+    }
+
+    /** 其中用于某个节点的（见 {@link Field#onlyOnNodes}）；{@code node} 为 null 时是全部。 */
+    public List<String> dataDirectories(String node) {
         java.util.Set<String> out = new java.util.LinkedHashSet<>();
         for (InstallerPage p : pages) {
             if (!isVisible(p)) {
                 continue;
             }
             for (Field f : p.getFields()) {
-                if (f.isDataDirectory() && f.isVisible(vars)) {
+                if (f.isDataDirectory() && f.isVisible(vars) && (node == null || f.appliesTo(node))) {
                     String v = vars.getString(f.getKey());
                     if (v != null && !v.isBlank()) {
                         out.add(v);

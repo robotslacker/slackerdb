@@ -34,6 +34,13 @@ public class ServiceOptionsPage extends InstallerPage {
         return I18n.t("page.service.title");
     }
 
+    /** 用户是否选择安装后启动服务（本页或 {@link SummaryPage#addStartOption}）；没有显示这个选项时为 true。 */
+    static boolean isStartChosen() {
+        PageFlow f = PageFlow.current();
+        Field start = f.vars().def(START);
+        return start == null || !f.included(start) || f.vars().getBool(START);
+    }
+
     /** 流程中有这一页且可见。 */
     static boolean isActive() {
         PageFlow f = PageFlow.current();

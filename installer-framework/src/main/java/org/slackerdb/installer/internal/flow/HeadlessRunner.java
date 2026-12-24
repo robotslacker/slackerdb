@@ -1,6 +1,7 @@
 package org.slackerdb.installer.internal.flow;
 
 import org.slackerdb.installer.internal.i18n.I18n;
+import org.slackerdb.installer.Field;
 import org.slackerdb.installer.FinishPage;
 import org.slackerdb.installer.InstallPage;
 import org.slackerdb.installer.InstallerApp;
@@ -154,7 +155,16 @@ public final class HeadlessRunner {
     public static List<String> validatePages(PageFlow flow) {
         List<String> problems = new ArrayList<>();
         for (InstallerPage p : flow.pages()) {
-            if (p instanceof SummaryPage || p instanceof InstallPage || p instanceof FinishPage) {
+            if (p instanceof SummaryPage) {
+                for (Field f : p.getFields()) {
+                    FieldError e = f.isValue() && f.isVisible(flow.vars()) ? flow.vars().validate(f) : null;
+                    if (e != null) {
+                        problems.add("[" + p.getTitle() + "] " + I18n.t("common.keyPrefix", f.getKey()) + e.message());
+                    }
+                }
+                continue;
+            }
+            if (p instanceof InstallPage || p instanceof FinishPage) {
                 continue;
             }
             if (!flow.isVisible(p)) {
@@ -180,6 +190,11 @@ public final class HeadlessRunner {
             if (!error) {
                 boolean ok = flow.call(() -> {
                     try {
+                        String question = p.confirmation();
+                        if (question != null && !flow.interaction().confirm(question)) {
+                            problems.add("[" + p.getTitle() + "] " + I18n.t("headless.notConfirmed"));
+                            return true;
+                        }
                         return p.onNext();
                     } catch (RuntimeException e) {
                         problems.add("[" + p.getTitle() + "] " + PageFlow.rootMessage(e));

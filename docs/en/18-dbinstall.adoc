@@ -64,9 +64,8 @@ These checks run before anything is changed (errors must be fixed; warnings let 
 | Open files (`ulimit -n`) | Warning | Warns below 65535
 | SELinux | Warning | Warns when enforcing
 | `/tmp` allows exec | Error | With `/tmp` mounted noexec, DuckDB cannot load its native library. Add `-Djava.io.tmpdir=<an exec-enabled directory>` to the JVM options and set `temp_dir` in the advanced parameters
-| silo | Error | On nodes that get silo: the ports are free, the directories are writable and empty, and services can be registered with root or passwordless sudo; if silo is already deployed, its nodes, directories and ports are unchanged
-| Console port | Error | The dbdesk port is free
-| Database ports | Error | The new database's ports are free and not used by another database
+| silo | Error | On nodes that get silo: the directories are writable and empty, and services can be registered with root or passwordless sudo; if silo is already deployed, its nodes, directories and ports are unchanged
+| Ports not in use | Error | All ports this run needs: silo and its console, dbdesk, the database and the proxy. It is an error if another program uses a port, two services have the same port, or a port belongs to an existing database or console on the node. All such ports are reported at once
 |===
 
 The framework also always checks the platform, privileges, installation directory rules and that data directories are writable. Management operations (anything other than `install`) also require an existing SlackerDB installation in the installation directory.
@@ -90,7 +89,7 @@ Unpack the package and run, in the package directory (`install.bat` on Windows):
 | `./install.sh -f my.yaml --dry-run`
 | Rehearsal: validates and checks only, changes nothing
 | `./install.sh -f my.yaml --yes`
-| Answers "yes" to operations that ask for confirmation (dropping a database, removing nodes). Required for those two in the terminal
+| Answers "yes" to every question that needs confirmation. Required when dropping a database, removing nodes, or deploying silo with the default secret key
 | `./install.sh --print-sample > my.yaml`
 | Prints a commented sample response file with every field
 |===
@@ -122,8 +121,8 @@ The package's `samples/` directory has a sample response file for every operatio
 | operation | What it does | Nodes
 
 | `install`
-| Installs the program (including the JDK and offline extensions). With dbdesk selected, registers and starts the web console service `slackerdb-desk`. In a cluster, verifies shared storage and the metadata database on every node
-| All
+| Installs the program (including the JDK and offline extensions). With dbdesk selected, registers and starts the web console service `slackerdb-desk`. In a cluster, verifies shared storage and the metadata database on every node. With `database.create: true`, also creates a database
+| All (the database: `database.nodes`)
 
 | `createDatabase`
 | Writes the instance configuration, registers and starts `slackerdb-<name>-server` (and `slackerdb-<name>-proxy`)
@@ -162,6 +161,16 @@ install:
 console:
   port: 8080
   jvmOpts: "-Xms1g -Xmx1g"
+database:                          # also create a database; optional
+  create: true
+  name: mydb
+  type: standalone
+  server:
+    port: 4309
+    portX: 4310
+    dataDir: /data/slackerdb
+service:
+  start: true                      # start right after the installation
 ----
 
 Without `install.nodes`, only this machine is installed. The former `mode: local` still works and means `standalone`.
@@ -183,6 +192,13 @@ Components for `install.components`:
 With `dbdesk` selected, the installer registers the service `slackerdb-desk` on every node, on port `console.port` (8080 by default) with JVM options `console.jvmOpts`. Its connection list (`node/dbdesk-profiles.json`) automatically contains the databases on that node and is updated when databases are created or dropped; connections you add yourself in dbDesk are kept.
 
 The installed `bin/` scripts prefer the `jdk/` in the installation directory, so `JAVA_HOME` is not needed (`SLACKERDB_JAVA_HOME`, when set, takes precedence).
+
+[[dbinstall-create-start]]
+==== Creating a database and starting the services
+
+The program itself contains no database. To create one during the installation, tick "Create a database after the installation" on the Database page of the web wizard (ticked by default), or write `database.create: true` in the response file (`false` by default). The other fields of the `database` section are those of <<dbinstall-create>>. In a cluster, `type` is `cluster-lake` by default. When the same response file is run again, a database with the same settings is skipped; to only reinstall the program, write `create: false`.
+
+"Start the services right after the installation" on the Summary page, the last page before the installation starts, is `service.start`, `true` by default. Otherwise the services of the database, the proxy and dbDesk are only registered and set to start at boot, and the Finish page shows the commands that start them. silo is not affected and always starts, because the installation itself needs it. The option is also there when you create a database or add nodes.
 
 [[dbinstall-nodes]]
 ==== Nodes
@@ -300,8 +316,8 @@ shared:
   storage:
     type: silo
     path: s3://slackerdb/             # optional; the bucket is created
-    accessKey: ${env:S3_ACCESS_KEY}   # silo's administrator name, at least 3 characters
-    secretKey: ${env:S3_SECRET_KEY}   # silo's administrator password, at least 8 characters
+    accessKey: ${env:S3_ACCESS_KEY}   # silo's administrator name, at least 3 characters, default admin
+    secretKey: ${env:S3_SECRET_KEY}   # silo's administrator password, at least 8 characters, default 12345678
     silo:
       port: 9000
       consolePort: 9001
@@ -321,9 +337,11 @@ shared:
 
 | `storage.silo.nodes` | The nodes that run silo. `host` is a host name from `install.nodes`; `dirs` is one or more directories on that node, which may differ between nodes. `address` is the IP or host name the other nodes use to reach it, `host` by default (for `local`, this machine's IP is found automatically)
 | `storage.silo.port` | S3 port, 9000 by default, the same on every node
-| `storage.silo.consolePort` | Port of silo's own console, 9001 by default
+| `storage.silo.consolePort` | Port of silo's own console, 9001 by default. Every silo node has a console, and all of them manage the same cluster; the Finish page lists the address of each node
 | `storage.path` | `s3://slackerdb/` by default
 |===
+
+WARNING: The default secret key is public; set your own. If it is unchanged, the web wizard asks you to confirm, and the terminal needs `--yes`. The defaults only apply when silo is first deployed: for every later operation, including a reinstallation, enter the access key and secret key currently in use.
 
 The selected nodes form one silo cluster, registered as the service `slackerdb-silo`. On nodes with silo, databases use the local one; every other node always uses the same one of them.
 
@@ -405,6 +423,7 @@ The S3 keys and the metadata password and token are password fields:
 * The probe gets its credentials through a temporary file with mode 600, never on the command line, and the file is deleted afterwards.
 * On Windows these files rely on the access permissions (ACL) of the installation directory; the installer does not tighten them further.
 
+[[dbinstall-create]]
 === Creating a database
 
 [source,yaml]
@@ -417,9 +436,9 @@ install:                           # as for the installation
 database:
   name: sales
   type: standalone                 # standalone | standalone-lake | cluster-lake
-  server:
-    port: 4309
-    portX: 4310
+  server:                          # each database has its own ports
+    port: 4409
+    portX: 4410
     dataDir: /data/slackerdb       # standalone / standalone-lake
     memoryLimit: 8G
     jvmOpts: "-Xms4g -Xmx4g"
@@ -427,8 +446,8 @@ database:
     threads: 8
   proxy:
     enabled: true
-    port: 4320
-    portX: 4321
+    port: 4420
+    portX: 4421
 ----
 
 For a cluster, use the `install` section of the cluster installation, include the `shared` section, and set `type: cluster-lake`.

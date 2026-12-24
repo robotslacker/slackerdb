@@ -288,6 +288,100 @@ class DbInstallTest {
         assertFalse(run.exists("slackerdb/databases"));
     }
 
+    // ------------------------------------------------------------------ 安装时一并建库
+
+    private static final String INSTALL_WITH_DB = INSTALL + """
+            database:
+              create: true
+              name: sales
+              server:
+                port: 14309
+                portX: 14310
+                dataDir: ${root}/data
+              proxy:
+                port: 14320
+                portX: 14321
+            """;
+
+    @Test
+    void installCreatesAndStartsDatabase() {
+        TestRun run = ok(INSTALL_WITH_DB);
+        assertTrue(run.exists("slackerdb/databases/sales/instance.yaml") && run.exists("data"));
+        for (String s : List.of("slackerdb-desk", "slackerdb-sales-server", "slackerdb-sales-proxy")) {
+            assertTrue(anyPrivileged(run, "local", "systemctl restart " + s), s);
+        }
+        assertTrue(run.output().contains("数据库 sales 已创建") && run.output().contains(":14309（代理端口 14320）")
+                && run.output().contains(":18080"), run.output());
+        ok(INSTALL_WITH_DB);   // 重复安装：同样定义的库跳过
+        TestRun changed = tester.run(INSTALL_WITH_DB.replace("portX: 14310", "portX: 14319"));
+        assertEquals(1, changed.exitCode());
+        assertTrue(changed.output().contains("database.create: false"), changed.output());
+    }
+
+    @Test
+    void installWithoutStartingServices() {
+        TestRun run = ok(INSTALL_WITH_DB + "service:\n  start: false\n");
+        assertTrue(run.exists("slackerdb/service/slackerdb-sales-server.service"));
+        assertFalse(anyPrivileged(run, "local", "systemctl restart"), run.output());
+        assertTrue(anyPrivileged(run, "local", "systemctl enable"));
+        assertTrue(run.output().contains("sudo systemctl start slackerdb-sales-server slackerdb-sales-proxy slackerdb-desk"), run.output());
+
+        // 没有启动的服务，端口也是它们的
+        TestRun clash = tester.run(CREATE.replace("name: sales", "name: hr").replace("14309", "18080").replace("14310", "14320"));
+        assertEquals(1, clash.exitCode());
+        assertTrue(clash.output().contains("端口 18080（数据库 hr）已经用于Web 控制台")
+                && clash.output().contains("端口 14320（数据库 hr）已经用于数据库 sales"), clash.output());
+        assertEquals(1, tester.run(INSTALL + "service:\n  start: maybe\n").exitCode());
+    }
+
+    @Test
+    void installWithoutDatabase() {
+        TestRun run = ok(INSTALL);
+        assertFalse(run.exists("slackerdb/databases/sales"));
+        assertTrue(run.output().contains("还没有数据库"), run.output());
+        run = ok(INSTALL + "database:\n  name: sales\n");
+        assertTrue(run.output().contains("database.create: true"), "写了库但没有要求创建时提示");
+        assertFalse(run.exists("slackerdb/databases/sales"));
+    }
+
+    @Test
+    void databaseOnOneOfSeveralNodes() {
+        String yaml = """
+                operation: install
+                install:
+                  nodes:
+                    - host: n1
+                      dir: ${root}/n1/sdb
+                    - host: n2
+                      dir: ${root}/n2/sdb
+                console:
+                  port: 18080
+                database:
+                  create: true
+                  name: sales
+                  server:
+                    dataDir: ${root}/data
+                """;
+        assertEquals(1, tester.run(yaml).exitCode(), "要指定节点");
+        // 数据库的端口在另一个节点上被占用没有关系
+        tester.target("n1").fakeProbe().listeningPorts.add(4309);
+        TestRun run = ok(yaml.replace("  name: sales", "  name: sales\n  nodes: [n2]"));
+        assertTrue(run.exists("n2/sdb/databases/sales") && !run.exists("n1/sdb/databases/sales"), run.output());
+        assertTrue(run.output().contains("http://n1:18080") && run.output().contains("http://n2:18080"), run.output());
+    }
+
+    @Test
+    void allBusyPortsAreReportedBeforeAnyChange() {
+        tester.target("local").fakeProbe().listeningPorts.addAll(List.of(18080, 14309, 14321));
+        TestRun run = tester.run(INSTALL_WITH_DB);
+        assertEquals(1, run.exitCode());
+        assertTrue(run.checkFailed("ports"));
+        for (String p : List.of("18080（Web 控制台）", "14309（数据库 sales）", "14321（数据库 sales）")) {
+            assertTrue(run.output().contains("端口 " + p + "已被其他程序占用"), p + run.output());
+        }
+        assertFalse(run.exists("slackerdb"));
+    }
+
     // ------------------------------------------------------------------ 删库 / 改库
 
     @Test
@@ -521,7 +615,7 @@ class DbInstallTest {
         TestRun clash = tester.run(create(cluster, "orders").replace("14309", "14409").replace("14310", "14410")
                 + "    restPort: 14311\n");
         assertEquals(1, clash.exitCode(), clash::toString);
-        assertTrue(clash.output().contains("端口 14311 已被数据库 sales 使用"), clash.output());
+        assertTrue(clash.output().contains("已经用于数据库 sales"), clash.output());
 
         // 修改端口，其余不变
         TestRun alter = ok(cluster.replace("operation: install", "operation: alterDatabase") + """
@@ -868,6 +962,7 @@ class DbInstallTest {
         TestRun alter = ok(sample.apply("alter-database.yaml"));
         assertTrue(alter.read("slackerdb/databases/sales/dbserver.conf").contains("threads=16"));
         ok(sample.apply("drop-database.yaml"));
+        ok(sample.apply("drop-database.yaml").replace("name: sales", "name: mydb"));
         for (String f : List.of("install-cluster.yaml", "add-nodes.yaml", "remove-nodes.yaml")) {
             assertEquals(List.of(), tester.validate(sample.apply(f)), f);
         }

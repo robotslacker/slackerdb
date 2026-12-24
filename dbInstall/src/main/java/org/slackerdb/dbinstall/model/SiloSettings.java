@@ -25,6 +25,9 @@ public record SiloSettings(List<NodeDirs> nodes, int port, int consolePort) {
 
     public static final String TYPE = "silo";
     public static final String SERVICE = "slackerdb-silo";
+    public static final String DEFAULT_ACCESS_KEY = "admin";
+    /** 众所周知的缺省值：沿用它安装时要用户确认。 */
+    public static final String DEFAULT_SECRET_KEY = "12345678";
     public static final int DEFAULT_PORT = 9000;
     public static final int DEFAULT_CONSOLE_PORT = 9001;
     /** silo 的一个纠删码组最多 16 个目录。 */
@@ -71,12 +74,21 @@ public record SiloSettings(List<NodeDirs> nodes, int port, int consolePort) {
     }
 
     private String url(NodeDirs n) {
-        return "http://" + bracket(n.addressOrHost()) + ":" + port;
+        return url(n.addressOrHost(), port);
     }
 
-    /** 控制台地址（第一个 silo 节点）。 */
-    public String consoleUrl() {
-        return "http://" + bracket(nodes.getFirst().addressOrHost()) + ":" + consolePort;
+    /** 某个 silo 节点自己的控制台；这个节点不装 silo 时为 null。每个 silo 节点都有控制台，看到的是同一个集群。 */
+    public String consoleUrl(String node) {
+        return addressOf(node) == null ? null : url(addressOf(node), consolePort);
+    }
+
+    /** 其他节点访问这个 silo 节点用的地址；这个节点不装 silo 时为 null。 */
+    public String addressOf(String node) {
+        return nodes.stream().filter(n -> n.host().equals(node)).findFirst().map(NodeDirs::addressOrHost).orElse(null);
+    }
+
+    public static String url(String address, int port) {
+        return "http://" + bracket(address) + ":" + port;
     }
 
     private static String bracket(String address) {

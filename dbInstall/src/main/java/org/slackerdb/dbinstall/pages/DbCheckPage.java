@@ -1,9 +1,8 @@
 package org.slackerdb.dbinstall.pages;
 
 import org.slackerdb.dbinstall.Operation;
-import org.slackerdb.dbinstall.checks.ConsolePortCheck;
-import org.slackerdb.dbinstall.checks.DbPortsCheck;
 import org.slackerdb.dbinstall.checks.OpCheck;
+import org.slackerdb.dbinstall.checks.PortsCheck;
 import org.slackerdb.dbinstall.checks.SiloCheck;
 import org.slackerdb.dbinstall.checks.TmpExecCheck;
 import org.slackerdb.installer.Checks;
@@ -24,7 +23,6 @@ public class DbCheckPage extends SystemCheckPage {
         addCheck(new OpCheck(Operation::installsProgram, Checks.selinux().warnOnly()));
         addCheck(TmpExecCheck.class);
         addCheck(SiloCheck.class);
-        addCheck(ConsolePortCheck.class);
-        addCheck(DbPortsCheck.class);
+        addCheck(PortsCheck.class);
     }
 }

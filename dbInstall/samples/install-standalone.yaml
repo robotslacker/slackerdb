@@ -1,5 +1,5 @@
-# 单机安装：缺省装在运行安装器的这台机器上。之后用 create-database.yaml 创建数据库。
-# Standalone installation, by default on the machine running the installer. Then create a database with create-database.yaml.
+# 单机安装：缺省装在运行安装器的这台机器上。同时创建一个数据库；更多的库用 create-database.yaml 创建。
+# Standalone installation, by default on the machine running the installer, together with one database. Create more with create-database.yaml.
 operation: install
 install:
   mode: standalone
@@ -17,3 +17,19 @@ install:
 console:
   port: 8080
   jvmOpts: "-Xms1g -Xmx1g"
+database:
+  create: true                     # false：只安装程序 / program only
+  name: mydb
+  type: standalone                 # standalone | standalone-lake
+  # nodes: [local]                 # 有多个节点时指定一个 / pick one if there are several nodes
+  server:
+    port: 4309
+    portX: 4310
+    dataDir: /data/slackerdb
+    jvmOpts: "-Xms4g -Xmx4g"
+  proxy:
+    enabled: true
+    port: 4320
+    portX: 4321
+service:
+  start: true                      # 安装后立即启动 / start right after the installation

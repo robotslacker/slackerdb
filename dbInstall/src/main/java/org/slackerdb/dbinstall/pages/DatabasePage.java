@@ -15,25 +15,34 @@ import org.slackerdb.installer.Variables;
 import java.util.List;
 import java.util.Map;
 
-/** createDatabase / dropDatabase / alterDatabase 的目标库（设计 5.4–5.6）。 */
+/** createDatabase / dropDatabase / alterDatabase 的目标库（设计 5.4–5.6）；install 时可以选择一并创建一个库。 */
 public class DatabasePage extends FormPage {
 
     @Override
     public void init() {
         setTitle(msg("page.database.title"));
         setMessage(msg("page.database.message"));
-        addTextField(Keys.DB_NAME, msg("page.database.name")).required().help(msg("page.database.name.help"));
+        // 终端模式缺省不创建：以前的 install 响应文件行为不变
+        addCheckbox(Keys.DB_CREATE, msg("page.database.create")).defaultValue(!isHeadless())
+                .help(msg("page.database.create.help")).visibleWhen(v -> op(v) == Operation.INSTALL);
+        addTextField(Keys.DB_NAME, msg("page.database.name")).required().help(msg("page.database.name.help"))
+                .visibleWhen(v -> op(v) != Operation.INSTALL || creates(v));
         addChoice(Keys.DB_TYPE, msg("page.database.type"))
                 .choice(DbType.STANDALONE.value(), msg("dbtype.standalone"))
                 .choice(DbType.STANDALONE_LAKE.value(), msg("dbtype.standalone-lake"))
                 .choice(DbType.CLUSTER_LAKE.value(), msg("dbtype.cluster-lake"))
-                .defaultValue(DbType.STANDALONE.value())
+                // 集群模式下新建库默认用 cluster-lake
+                .defaultValueFrom(() -> (isCluster() ? DbType.CLUSTER_LAKE : DbType.STANDALONE).value())
                 .help(msg("page.database.type.help"))
-                .visibleWhen(v -> op(v) == Operation.CREATE_DATABASE);
+                .visibleWhen(DatabasePage::creates);
         addListField(Keys.DB_NODES, msg("page.database.nodes")).optional().help(msg("page.database.nodes.help"))
-                .visibleWhen(v -> op(v) == Operation.CREATE_DATABASE && severalNodes(v));
+                .visibleWhen(v -> creates(v) && severalNodes(v));
         addListField(Keys.DROP_NODES, msg("page.database.dropNodes")).optional().help(msg("page.database.dropNodes.help"))
                 .visibleWhen(v -> op(v) == Operation.DROP_DATABASE && severalNodes(v));
+    }
+
+    static boolean creates(Variables v) {
+        return Operation.createsDatabase(v::getString);
     }
 
     static Operation op(Variables v) {
@@ -50,20 +59,20 @@ public class DatabasePage extends FormPage {
 
     @Override
     public boolean isVisible() {
-        return OperationPage.op(this::getString).isDatabase();
-    }
-
-    @Override
-    public void onEnter() {
-        // 集群模式下新建库默认用 cluster-lake
-        if (isCluster() && !vars().isSet(Keys.DB_TYPE)) {
-            set(Keys.DB_TYPE, DbType.CLUSTER_LAKE.value());
-        }
+        Operation op = OperationPage.op(this::getString);
+        return op.isDatabase() || op == Operation.INSTALL;
     }
 
     @Override
     public Result validate() {
         Operation op = OperationPage.op(this::getString);
+        if (op == Operation.INSTALL) {
+            if (!creates(vars())) {
+                return isHeadless() && vars().isSet(Keys.DB_NAME) && !vars().isSet(Keys.DB_CREATE)
+                        ? Result.warn(Keys.DB_CREATE, msg("page.database.create.ignored")) : Result.ok();
+            }
+            op = Operation.CREATE_DATABASE;   // 以下规则与 createDatabase 相同
+        }
         String name = getString(Keys.DB_NAME).trim();
         if (!Instance.NAME.matcher(name).matches()) {
             return Result.error(Keys.DB_NAME, msg("page.database.name.bad"));
@@ -151,10 +160,8 @@ public class DatabasePage extends FormPage {
     }
 
     @Override
-    public boolean onNext() {
-        if (OperationPage.op(this::getString) == Operation.DROP_DATABASE) {
-            return confirm(msg("page.database.dropConfirm", getString(Keys.DB_NAME)));
-        }
-        return true;
+    public String confirmation() {
+        return OperationPage.op(this::getString) == Operation.DROP_DATABASE
+                ? msg("page.database.dropConfirm", getString(Keys.DB_NAME)) : null;
     }
 }

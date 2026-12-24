@@ -9,16 +9,16 @@ install:
 database:
   name: sales
   type: standalone                 # standalone | standalone-lake | cluster-lake
-  server:
-    port: 4309
-    portX: 4310
+  server:                          # 每个库各用一组端口 / each database has its own ports
+    port: 4409
+    portX: 4410
     dataDir: /data/slackerdb       # standalone / standalone-lake
-    # restPort: 4311               # cluster-lake + moraine：节点之间元数据服务的端口 / metadata service port
+    # restPort: 4411               # cluster-lake + moraine：节点之间元数据服务的端口 / metadata service port
     memoryLimit: 8G
     jvmOpts: "-Xms4g -Xmx4g"
   params:                          # dbserver.conf 的其他参数（parameters.yaml）
     threads: 8
   proxy:
     enabled: true
-    port: 4320
-    portX: 4321
+    port: 4420
+    portX: 4421

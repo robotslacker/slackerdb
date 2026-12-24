@@ -64,9 +64,8 @@ NOTE: 元数据库缺省是 moraine，不需要另外的数据库服务，由选
 | 文件句柄数（`ulimit -n`） | 警告 | 少于 65535 时警告
 | SELinux | 警告 | 处于 enforcing 时警告
 | `/tmp` 可执行 | 错误 | `/tmp` 以 noexec 挂载时，DuckDB 的本地库无法加载。可以在 JVM 参数中加 `-Djava.io.tmpdir=<可执行的目录>`，并在高级参数中设置 `temp_dir`
-| silo | 错误 | 部署 silo 的节点：端口没有被占用，目录可写并且是空的，能以 root 或免密 sudo 注册服务；已经部署过时，节点、目录和端口没有改变
-| 控制台端口 | 错误 | dbdesk 的端口没有被占用
-| 数据库端口 | 错误 | 新库的端口没有被占用，也没有被其他库使用
+| silo | 错误 | 部署 silo 的节点：目录可写并且是空的，能以 root 或免密 sudo 注册服务；已经部署过时，节点、目录和端口没有改变
+| 端口未被占用 | 错误 | 本次要用的全部端口：silo 及其控制台、dbdesk、数据库和代理。端口被其他程序占用、两个服务用了同一个端口，或端口已属于本节点上已有的数据库、控制台时报错，一次列出全部有问题的端口
 |===
 
 除此之外，框架总会检查平台、权限、安装目录规则和数据目录可写；管理操作（`install` 以外的操作）还要求安装目录中已有 SlackerDB 的安装。
@@ -90,7 +89,7 @@ NOTE: 元数据库缺省是 moraine，不需要另外的数据库服务，由选
 | `./install.sh -f my.yaml --dry-run`
 | 预演：只校验和检查，不修改任何东西
 | `./install.sh -f my.yaml --yes`
-| 需要确认的操作（删除数据库、移除节点）一律回答“是”。终端执行这两种操作时必须加
+| 需要确认的问题一律回答“是”。删除数据库、移除节点，以及用缺省的 Secret Key 部署 silo 时必须加
 | `./install.sh --print-sample > my.yaml`
 | 输出包含全部字段、带注释的响应文件样例
 |===
@@ -122,8 +121,8 @@ Web 向导可以在首页加载响应文件，内容可以不完整，加载后�
 | operation | 做什么 | 执行的节点
 
 | `install`
-| 安装程序（含 JDK、离线扩展）。选了 dbdesk 时注册并启动 Web 控制台服务 `slackerdb-desk`。集群部署时在每个节点上验证共享存储和元数据库
-| 全部
+| 安装程序（含 JDK、离线扩展）。选了 dbdesk 时注册并启动 Web 控制台服务 `slackerdb-desk`。集群部署时在每个节点上验证共享存储和元数据库。写了 `database.create: true` 时同时创建一个数据库
+| 全部（数据库在 `database.nodes`）
 
 | `createDatabase`
 | 生成实例配置，注册并启动 `slackerdb-<库名>-server`（和 `slackerdb-<库名>-proxy`）
@@ -162,6 +161,16 @@ install:
 console:
   port: 8080
   jvmOpts: "-Xms1g -Xmx1g"
+database:                          # 同时创建一个数据库，可以不写
+  create: true
+  name: mydb
+  type: standalone
+  server:
+    port: 4309
+    portX: 4310
+    dataDir: /data/slackerdb
+service:
+  start: true                      # 安装后立即启动
 ----
 
 没有写 `install.nodes` 时只装本机。以前的写法 `mode: local` 仍然有效，等同于 `standalone`。
@@ -183,6 +192,13 @@ console:
 选了 `dbdesk` 时，安装器在每个节点上注册服务 `slackerdb-desk`，端口是 `console.port`（缺省 8080），JVM 参数是 `console.jvmOpts`。它的连接列表（`node/dbdesk-profiles.json`）会自动包含本节点上的数据库，创建、删除数据库时随之更新；用户在 dbDesk 里自己添加的连接会保留。
 
 安装器装好的 `bin/` 脚本优先使用安装目录里的 `jdk/`，不需要另外设置 `JAVA_HOME`（设置了 `SLACKERDB_JAVA_HOME` 时以它为准）。
+
+[[dbinstall-create-start]]
+==== 同时创建数据库与立即启动
+
+安装程序本身不包含数据库。要在安装时一并创建一个，Web 向导的“数据库”页上勾选“安装后创建一个数据库”（缺省勾选）；响应文件中写 `database.create: true`（缺省 `false`），`database` 段的其他字段与 <<dbinstall-create>> 相同。集群部署时 `type` 缺省是 `cluster-lake`。再次执行同一个响应文件时，设置相同的库跳过；只想重新安装程序时写 `create: false`。
+
+摘要页（开始安装前的最后一页）上的“安装完成后立即启动服务”对应 `service.start`，缺省 `true`。不启动时，数据库、代理和 dbDesk 的服务只注册并设为开机自启，完成页给出启动命令。silo 不受这个选项影响，总是启动，因为安装过程中就要用到它。创建数据库和添加节点时也有这个选项。
 
 [[dbinstall-nodes]]
 ==== 节点
@@ -300,8 +316,8 @@ shared:
   storage:
     type: silo
     path: s3://slackerdb/             # 可以不写；存储桶自动建立
-    accessKey: ${env:S3_ACCESS_KEY}   # silo 的管理员用户名，至少 3 个字符
-    secretKey: ${env:S3_SECRET_KEY}   # silo 的管理员口令，至少 8 个字符
+    accessKey: ${env:S3_ACCESS_KEY}   # silo 的管理员用户名，至少 3 个字符，缺省 admin
+    secretKey: ${env:S3_SECRET_KEY}   # silo 的管理员口令，至少 8 个字符，缺省 12345678
     silo:
       port: 9000
       consolePort: 9001
@@ -321,9 +337,11 @@ shared:
 
 | `storage.silo.nodes` | 安装 silo 的节点，每一项的 `host` 是 `install.nodes` 中的主机名，`dirs` 是这个节点上的一个或多个目录，各节点可以不同。`address` 是其他节点访问它用的 IP 或主机名，缺省用 `host`（`local` 自动取本机的 IP）
 | `storage.silo.port` | S3 端口，缺省 9000，各节点相同
-| `storage.silo.consolePort` | silo 自带的控制台端口，缺省 9001
+| `storage.silo.consolePort` | silo 自带的控制台端口，缺省 9001。每个 silo 节点都有控制台，管理的是同一个集群；完成页逐个节点列出地址
 | `storage.path` | 缺省 `s3://slackerdb/`
 |===
+
+WARNING: 缺省的 Secret Key 是公开的，请换成自己的。没有修改时，Web 向导会要求再次确认，终端执行必须加 `--yes`。缺省值只用于第一次部署 silo；之后的操作（包括重新安装）都要填写现在使用的 Access Key 和 Secret Key。
 
 选中的节点组成一个 silo 集群，注册为服务 `slackerdb-silo`。装有 silo 的节点上，数据库访问本机的 silo；其他节点各自固定访问其中一个。
 
@@ -405,6 +423,7 @@ S3 密钥、元数据库口令和 token 是密码字段：
 * 探针用的凭据通过一个权限 600 的临时文件传入，不出现在命令行上，用完即删除。
 * Windows 上这些文件依赖安装目录的访问权限（ACL），安装器没有单独收紧。
 
+[[dbinstall-create]]
 === 创建数据库
 
 [source,yaml]
@@ -417,9 +436,9 @@ install:                           # 与安装时相同
 database:
   name: sales
   type: standalone                 # standalone | standalone-lake | cluster-lake
-  server:
-    port: 4309
-    portX: 4310
+  server:                          # 每个库各用一组端口
+    port: 4409
+    portX: 4410
     dataDir: /data/slackerdb       # standalone / standalone-lake
     memoryLimit: 8G
     jvmOpts: "-Xms4g -Xmx4g"
@@ -427,8 +446,8 @@ database:
     threads: 8
   proxy:
     enabled: true
-    port: 4320
-    portX: 4321
+    port: 4420
+    portX: 4421
 ----
 
 集群部署时把 `install` 段换成集群安装时的那一段，并带上 `shared` 段，`type` 用 `cluster-lake`。
@@ -478,7 +497,7 @@ service/                 服务定义与环境变量文件（JVM 参数、S3 凭
 
 服务名是 `slackerdb-<库名>-server` 和 `slackerdb-<库名>-proxy`。Linux 用 systemd（安装器写 `service/<服务名>.service`，再以特权安装到 `/etc/systemd/system/`），Windows 用 WinSW（`service\<服务名>.exe` 和 `.xml`）。JVM 参数在服务的环境变量 `SLACKERDB_JAVA_OPTS` 中（Linux：`service/<服务名>.env`；Windows：`service\<服务名>.xml`）。
 
-创建成功后，服务按 server、proxy 的顺序启动，本节点 dbDesk 的连接列表中会加入这个库。
+创建成功后，服务按 server、proxy 的顺序启动（`service.start: false` 时不启动，见 <<dbinstall-create-start>>），本节点 dbDesk 的连接列表中会加入这个库。
 
 === 修改数据库
 

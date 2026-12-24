@@ -23,7 +23,8 @@
 | D10 | Web 端不做认证和 token（安装是短时作业）。 |
 | D11 | 绿色安装、可重复执行；卸载放到后期。删除数据库默认保留数据。 |
 | D12 | 分期：P1 框架核心 + 本机单机 + CLI → P2 Vaadin 向导 → P3 SSH 多节点与集群 → P4 扩缩容与数据库管理。 |
-| D5a | silo（pgsty/silo，MinIO 分支）由安装器部署为服务 `slackerdb-silo`：可以装在全部或部分节点，每个节点一个或多个目录；安装包里没有 silo 时不能选。布局记录在 `node/silo.conf`，安装后不能改变，装有 silo 的节点不能移除。各节点都启动后才等待集群可用并建存储桶（框架的 `setWaitForAllNodes`）。silo 多目录时缺省拒绝与系统盘同一文件系统的目录，安装器用 `MINIO_ROOTDRIVE_THRESHOLD_SIZE=1` 关闭这个限制。不支持 TLS。 |
+| D5a | silo（pgsty/silo，MinIO 分支）由安装器部署为服务 `slackerdb-silo`：可以装在全部或部分节点，每个节点一个或多个目录；安装包里没有 silo 时不能选。布局记录在 `node/silo.conf`，安装后不能改变，装有 silo 的节点不能移除。各节点都启动后才等待集群可用并建存储桶（框架的 `setWaitForAllNodes`）。silo 多目录时缺省拒绝与系统盘同一文件系统的目录，安装器用 `MINIO_ROOTDRIVE_THRESHOLD_SIZE=1` 关闭这个限制。不支持 TLS。Access Key / Secret Key 第一次部署时缺省 `admin` / `12345678`，沿用缺省 Secret Key 要二次确认（终端加 `--yes`）；已部署过的节点没有缺省值，避免误改口令。每个 silo 节点都有控制台，完成页逐个节点列出。 |
+| D5b | `install` 可以一并创建一个数据库（`database.create`，Web 缺省勾选，终端缺省不创建，以前的响应文件行为不变）。摘要页的 `service.start` 决定 dbdesk、数据库和代理是否立即启动，silo 总是启动。端口统一由一个检查项 `ports` 在改动前核对，一次列出全部冲突。 |
 | D13 | 明文敏感值（S3 密钥、元数据库口令等）**不写入**保存的响应文件；加载时必须由用户补上（填明文或 `${env:X}`）。 |
 | D14 | `dbdesk` 是节点级服务，每个节点一个，在 install 时配置和注册；不跟随数据库实例。**每个节点的 dbdesk 只连接本节点的数据库实例**，连接信息由安装器维护（见 6.1）。 |
 | D15 | dbserver、dbproxy、dbdesk 都支持前台运行，统一以前台方式交给 systemd / WinSW 托管。 |

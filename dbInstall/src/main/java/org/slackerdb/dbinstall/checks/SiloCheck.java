@@ -9,7 +9,7 @@ import org.slackerdb.installer.Result;
 import org.slackerdb.installer.SystemCheck;
 
 /**
- * {@code silo}：安装 silo 的节点上端口空闲、目录可用、能注册服务；已经装过 silo 的节点布局没有改变
+ * {@code silo}：安装 silo 的节点上目录可用、能注册服务（端口见 {@link PortsCheck}）；已经装过 silo 的节点布局没有改变
  * （silo 不支持改变已有集群的节点和目录）。
  */
 public class SiloCheck extends SystemCheck {
@@ -38,13 +38,6 @@ public class SiloCheck extends SystemCheck {
         }
         if (!host.canElevate()) {
             return Result.error(msg("check.silo.privilege", host.user()));
-        }
-        if (!installed) {
-            for (int p : new int[] {silo.port(), silo.consolePort()}) {
-                if (host.isPortInUse(p)) {
-                    return Result.error(msg("check.port.inUse", p));
-                }
-            }
         }
         for (String d : silo.dirsOf(host.name())) {
             String dir = l.nativePath(d);

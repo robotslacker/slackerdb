@@ -61,6 +61,8 @@ public final class Keys {
     public static final String REMOVE_NODES = "cluster.removeNodes";
 
     // 数据库
+    /** install：安装程序时一并创建数据库。 */
+    public static final String DB_CREATE = "database.create";
     public static final String DB_NAME = "database.name";
     public static final String DB_TYPE = "database.type";
     public static final String DB_NODES = "database.nodes";

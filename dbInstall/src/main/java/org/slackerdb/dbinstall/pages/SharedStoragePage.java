@@ -24,6 +24,9 @@ import java.util.Set;
  */
 public class SharedStoragePage extends FormPage {
 
+    /** 进入本页时，节点上已经部署了 silo：密钥要填它现在的，不能用缺省值。 */
+    private volatile boolean siloDeployed;
+
     @Override
     public void init() {
         setTitle(msg("page.shared.title"));
@@ -48,9 +51,13 @@ public class SharedStoragePage extends FormPage {
                 .placeholder("http://minio.local:9000").help(msg("page.shared.endpoint.help")).visibleWhen(SharedStoragePage::externalS3);
         addTextField(Keys.STORAGE_REGION, msg("page.shared.region")).optional()
                 .placeholder("us-east-1").visibleWhen(SharedStoragePage::externalS3);
+        addLabel(msg("page.shared.silo.defaultKeys", SiloSettings.DEFAULT_ACCESS_KEY, SiloSettings.DEFAULT_SECRET_KEY))
+                .visibleWhen(v -> newSilo());
         addPasswordField(Keys.STORAGE_ACCESS_KEY, msg("page.shared.accessKey")).optional()
+                .defaultValueFrom(() -> newSilo() ? SiloSettings.DEFAULT_ACCESS_KEY : null)
                 .help(msg("page.shared.secret.help")).visibleWhen(SharedStoragePage::s3);
         addPasswordField(Keys.STORAGE_SECRET_KEY, msg("page.shared.secretKey")).optional()
+                .defaultValueFrom(() -> newSilo() ? SiloSettings.DEFAULT_SECRET_KEY : null)
                 .visibleWhen(SharedStoragePage::s3);
         addSection(msg("page.shared.metadata"));
         var type = addChoice(Keys.META_TYPE, msg("page.shared.metaType")).help(msg("page.shared.metaType.help"))
@@ -91,6 +98,28 @@ public class SharedStoragePage extends FormPage {
 
     private static boolean s3(Variables v) {
         return externalS3(v) || silo(v);
+    }
+
+    /** 本次安装会新部署 silo（密钥有缺省值）。 */
+    private boolean newSilo() {
+        return silo(vars()) && !siloDeployed && OperationPage.op(this::getString) == Operation.INSTALL;
+    }
+
+    @Override
+    public void onEnter() {
+        try {
+            siloDeployed = hosts().stream()
+                    .anyMatch(h -> h.exists(new NodeLayout(h.installDir(), h.isWindows()).siloLayout()));
+        } catch (RuntimeException e) {
+            siloDeployed = false;   // 连接不上的节点由本页的校验报告
+        }
+    }
+
+    @Override
+    public String confirmation() {
+        return silo(vars()) && OperationPage.op(this::getString) == Operation.INSTALL
+                && SiloSettings.DEFAULT_SECRET_KEY.equals(getString(Keys.STORAGE_SECRET_KEY))
+                ? msg("page.shared.silo.defaultSecret", SiloSettings.DEFAULT_SECRET_KEY) : null;
     }
 
     /** 安装包里没有 silo 时不能选择部署它；已经部署的集群做其他操作时不需要安装包里有。 */

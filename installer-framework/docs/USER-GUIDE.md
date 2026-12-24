@@ -83,21 +83,22 @@ public class HelloInstallPage extends InstallPage {
 | `isVisible()` | 每次计算页面列表时 | 按条件跳过页面，例如"没有选某个组件时不显示它的设置页" |
 | `onEnter()` | 每次进入页面时 | 根据前面页面的值调整显示 |
 | `validate()` | 点"下一步"时，在字段校验之后 | 跨字段的业务规则 |
-| `onNext()` | 校验全部通过之后 | 询问确认、保存派生值；返回 false 则留在本页 |
+| `confirmation()` | 校验全部通过之后 | 返回要用户确认的问题；回答“否”则留在本页。不需要确认时返回 null |
+| `onNext()` | 确认之后 | 保存派生值；返回 false 则留在本页 |
 | `onPrev()` | 点"上一步"时 | 返回 false 则不允许后退 |
 | `onCancel()` | 点"取消"时 | 返回 false 则不允许取消 |
 
 "下一步"按顺序执行以下步骤，任何一步出错都会停在本页：
 
 ```
-字段校验（必填/格式/范围）→ validate() → 框架检查（frameworkChecks）→ 警告需要用户确认 → onNext()
+字段校验（必填/格式/范围）→ validate() → 框架检查（frameworkChecks）→ 警告需要用户确认 → confirmation() → onNext()
 ```
 
 **终端安装也执行同样的回调。** 框架按页面顺序"虚拟地"走一遍可见页面，依次调用 `onEnter`、校验和 `onNext`，把所有页面的问题一次列出来。所以你写的规则在两种模式下都会生效。
 
 两种模式的差别只有两处：
 
-- `confirm()`：在终端模式下，只有加了 `--yes` 才回答"是"，否则回答"否"。
+- `confirm()` 和 `confirmation()`：在终端模式下，只有加了 `--yes` 才回答"是"，否则回答"否"。
 - 警告：在终端模式下只打印，不阻断。
 
 需要区分模式时，用 `isHeadless()` 判断。
@@ -139,7 +140,7 @@ addPortField("hello.port", "服务端口")
     .visibleWhen(v -> v.getBool("hello.network"));   // 条件显示：不显示时不校验、不保存
 
 addDirectoryField("hello.dataDir", "数据目录")
-    .dataDirectory();          // 红线：创建、检查可写，永远不会被删除（见 2.4）
+    .dataDirectory();          // 红线：创建、检查可写，永远不会被删除（见 2.4）；只用于部分节点时再加 .onlyOnNodes(...)
 
 addTextField("hello.note", "备注").optional();   // 有值字段默认必填，.optional() 改为可选
 ```
@@ -322,10 +323,10 @@ Web 向导可以在首页加载响应文件，**允许不完整**：加载后直
 | `ComponentsPage` | `addComponentsPage` | `install.components` | `setDefaultSelected`；没有组件清单或不是"自定义"安装类型时隐藏；自动处理必选与依赖 |
 | `DataDirectoryPage` | `addDataDirectoryPage` | `data.dir`（数据目录） | `setDefaultDataDirectory`；重载 `checkDataDirectory(Host, dir)` |
 | `AdminAccountPage` | `addAdminAccountPage` | `admin.user`、`admin.password`、`admin.passwordConfirm` | `setDefaultUser`、`setUserEditable`、`setMinPasswordLength`；重载 `checkPassword` |
-| `ServiceOptionsPage` | `addServiceOptionsPage` | `service.register`、`service.start`、`service.user` | 用户可以选择不注册服务；`ServiceAction` 自动遵守 |
+| `ServiceOptionsPage` | `addServiceOptionsPage` | `service.register`、`service.start`、`service.user` | 用户可以选择不注册服务；`ServiceAction` 自动遵守。只需要“是否立即启动”时用 `SummaryPage` 的 `addStartOption` |
 | `FormPage` | `addPage` | 自己声明 | 空白页面，用来做自定义页面 |
 | `SystemCheckPage` | `addSystemCheckPage` | — | `addCheck(...)`；进入页面时执行检查，可以"重新检查" |
-| `SummaryPage` | `addSummaryPage` | — | 列出全部设置和执行计划；"下一步"按钮显示为"开始安装"；重载 `summary()` |
+| `SummaryPage` | `addSummaryPage` | `service.start`（调用了 `addStartOption` 时） | `addStartOption(显示条件)`：增加“安装完成后立即启动服务”选项；列出全部设置和执行计划；"下一步"按钮显示为"开始安装"；重载 `summary()` |
 | `InstallPage` | `addInstallPage` | — | `addAction(...)`；显示进度和日志，可以中止；开始安装后不能后退 |
 | `FinishPage` | `addFinishPage` | — | `setSuccessMessage` / `setFailureMessage`（可以用 `${变量}`）；重载 `onFinish()` |
 
@@ -435,7 +436,7 @@ public class HelloSettingsPage extends FormPage {
 | `RenderTemplateAction` | `setTemplate(classpath模板, 目标相对路径)`、`setOverwrite`、`putVariable` | 用 `${变量}` 模板生成文件 |
 | `EditConfigAction` | `setFile`、`put(key, value)` | 修改 `key=value` 格式的配置文件，保留注释 |
 | `ExecAction` | `setCommand(...)`、`setUndoCommand(...)`、`setPrivileged` | 执行命令；`setPrivileged(true)` 表示需要 root，没有 root 时写进 root 脚本 |
-| `ServiceAction` | `setServiceName`、`setDescription`、`setCommand`、`setUser`、`setWorkDir`、`setEnv`、`setAfter`、`setStartAfterInstall`、`setWaitForPort` | 注册 systemd（Linux）或 WinSW（Windows）服务并启动；服务进程必须在前台运行 |
+| `ServiceAction` | `setServiceName`、`setDescription`、`setCommand`、`setUser`、`setWorkDir`、`setEnv`、`setAfter`、`setStartAfterInstall`、`setAlwaysStart`（不管用户是否选择启动）、`setWaitForPort` | 注册 systemd（Linux）或 WinSW（Windows）服务并启动；服务进程必须在前台运行 |
 
 用法：继承一个动作类，在 `init()` 里调用 setter：
 

@@ -20,6 +20,11 @@ public final class Targets {
         return nodes == null || nodes.isEmpty() ? null : nodes;
     }
 
+    /** 创建数据库的节点（install 时一并创建的也按 {@code database.nodes}）。null 表示全部节点。 */
+    public static List<String> ofNewDatabase(Function<String, List<String>> list) {
+        return of(Operation.CREATE_DATABASE, list);
+    }
+
     /** 这个节点是否在本次操作的范围内。 */
     public static boolean includes(Operation op, Function<String, List<String>> list, String node) {
         List<String> t = of(op, list);

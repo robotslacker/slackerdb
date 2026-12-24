@@ -13,6 +13,8 @@ shared:
   storage:
     type: silo
     path: s3://slackerdb/          # 存储桶自动建立 / the bucket is created
+    # 不写时用缺省的 admin / 12345678，执行时要加 --yes 确认
+    # Without them the defaults admin / 12345678 are used, which --yes must confirm
     accessKey: ${env:S3_ACCESS_KEY}   # silo 的管理员用户名，至少 3 个字符 / administrator name, at least 3 characters
     secretKey: ${env:S3_SECRET_KEY}   # silo 的管理员口令，至少 8 个字符 / administrator password, at least 8 characters
     silo:
@@ -32,3 +34,10 @@ shared:
     type: moraine
 console:
   port: 8080
+# 同时创建一个数据库 / Create a database as well:
+# database:
+#   create: true
+#   name: sales
+#   type: cluster-lake
+# service:
+#   start: true                    # 安装后立即启动 / start right after the installation

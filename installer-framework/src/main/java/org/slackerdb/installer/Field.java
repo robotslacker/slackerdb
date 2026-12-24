@@ -42,6 +42,7 @@ public final class Field {
     private String help;
     private String placeholder;
     private boolean dataDirectory;
+    private java.util.function.Supplier<java.util.List<String>> nodes;
     private boolean readOnly;
     private boolean saved = true;
     private Integer min;
@@ -106,6 +107,14 @@ public final class Field {
      */
     public Field dataDirectory() {
         this.dataDirectory = true;
+        return this;
+    }
+
+    /**
+     * 只用于这些节点（数据目录只在它们上面检查和创建）；返回空列表表示全部节点。
+     */
+    public Field onlyOnNodes(java.util.function.Supplier<java.util.List<String>> nodes) {
+        this.nodes = nodes;
         return this;
     }
 
@@ -211,6 +220,12 @@ public final class Field {
 
     public String getPlaceholder() {
         return placeholder;
+    }
+
+    /** 是否用于这个节点，见 {@link #onlyOnNodes}。 */
+    public boolean appliesTo(String node) {
+        java.util.List<String> only = nodes == null ? java.util.List.of() : nodes.get();
+        return only.isEmpty() || only.contains(node);
     }
 
     public boolean isDataDirectory() {

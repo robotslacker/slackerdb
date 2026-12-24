@@ -130,7 +130,8 @@ class SiloTest {
         assertEquals("http://10.0.0.2:19000 slackerdb admin silo-secret-9", run.read("n2/sdb/silo-setup.txt").strip());
         assertTrue(run.read("n3/sdb/silo-setup.txt").startsWith("http://"));
         assertFalse(run.output().contains("silo-secret-9"), run.output());
-        assertTrue(run.output().contains("http://n1:19001"), run.output());
+        assertTrue(run.output().contains("http://n1:19001") && run.output().contains("http://10.0.0.2:19001"), "每个 silo 节点的控制台" + run.output());
+        assertTrue(run.output().contains("http://n3:18080") && !run.output().contains("n3:19001"), run.output());
 
         // 建库：每个节点访问自己的 silo；有 silo 的节点先启动 silo
         run = ok(yaml(3, NODES).replace("operation: install", "operation: createDatabase") + """
@@ -168,6 +169,38 @@ class SiloTest {
         assertTrue(run.exists("n1/d1/object") && !run.exists("n1/sdb/silo"), run.output());
         List<String> stops = run.privilegedCommands("n1").stream().filter(c -> c.contains("disable --now")).toList();
         assertTrue(stops.getLast().contains("slackerdb-silo"), stops.toString());
+    }
+
+    @Test
+    void defaultKeysNeedConfirmation() throws Exception {
+        String yaml = yaml(2, NODES).replace("    accessKey: admin\n    secretKey: ${env:SK}\n", "");
+        tester.answerYes(false);
+        refused(yaml, "请加 --yes");
+        refused(yaml.replace("type: silo", "type: silo\n    secretKey: \"12345678\""), "缺省值 12345678");
+        ok(yaml.replace("type: silo", "type: silo\n    secretKey: my-own-secret"));
+        assertTrue(tester.run(yaml).output().contains("请填写"), "已经部署后不再用缺省值");
+
+        tester = InstallerTester.of(DbInstallApp.class, Files.createDirectories(tmp.resolve("root2"))).packageHome(tmp.resolve("pkgtrue"));
+        TestRun run = ok(yaml);
+        String env = run.read("n1/sdb/service/slackerdb-silo.env");
+        assertTrue(env.contains("MINIO_ROOT_USER=admin") && env.contains("MINIO_ROOT_PASSWORD=12345678"), env);
+        // 其他操作不用缺省值；已有的 S3 也没有
+        assertFalse(tester.validate(yaml.replace("operation: install", "operation: createDatabase") + "database:\n  name: x\n").isEmpty());
+    }
+
+    @Test
+    void siloStartsEvenIfServicesAreNotStarted() {
+        TestRun run = ok(yaml(2, NODES) + "database:\n  create: true\n  name: sales\nservice:\n  start: false\n");
+        List<String> restarts = run.privilegedCommands("n1").stream().filter(c -> c.contains("systemctl restart")).toList();
+        assertTrue(!restarts.isEmpty() && restarts.stream().allMatch(c -> c.contains("slackerdb-silo")), restarts.toString());
+        assertTrue(run.read("n2/sdb/databases/sales/instance.yaml").contains("cluster-lake"), "集群缺省 cluster-lake");
+    }
+
+    @Test
+    void busyPorts() {
+        tester.target("n2").fakeProbe().listeningPorts.addAll(List.of(19000, 19001));
+        refused(yaml(2, NODES), "端口 19000（silo）已被其他程序占用");
+        refused(yaml(2, NODES), "端口 19001（silo 控制台）已被其他程序占用");
     }
 
     @Test

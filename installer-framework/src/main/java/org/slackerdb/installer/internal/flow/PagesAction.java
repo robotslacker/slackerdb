@@ -71,7 +71,7 @@ public final class PagesAction implements Action<VarSpec> {
             b.check(programInstall ? Checks.installDir() : Checks.existingInstall());
             List<String> dataDirs = flow.dataDirectories();
             for (String d : dataDirs) {
-                b.check(Checks.dirWritable(d));
+                b.check(new DataDirCheck(flow, d));
             }
             SystemCheckPage checkPage = flow.page(SystemCheckPage.class);
             if (checkPage != null && flow.isVisible(checkPage)) {
@@ -83,7 +83,7 @@ public final class PagesAction implements Action<VarSpec> {
                 b.step(Steps.ensureInstallDir());
             }
             for (String d : dataDirs) {
-                b.step(Steps.ensureDir(d, PathKind.DATA));
+                b.step(new DataDirStep(flow, d));
             }
             InstallPage installPage = flow.page(InstallPage.class);
             List<InstallAction> enabledActions = new ArrayList<>();
@@ -116,6 +116,74 @@ public final class PagesAction implements Action<VarSpec> {
     private boolean registersServices() {
         return flow.page(ServiceOptionsPage.class) == null || !flow.isVisible(flow.page(ServiceOptionsPage.class))
                 || flow.vars().getBool(ServiceOptionsPage.REGISTER);
+    }
+
+    /** 数据目录可写；只在用到这个目录的节点上检查（{@code Field.onlyOnNodes}）。 */
+    private static final class DataDirCheck implements Check {
+        private final PageFlow flow;
+        private final String dir;
+        private final Check delegate;
+
+        DataDirCheck(PageFlow flow, String dir) {
+            this.flow = flow;
+            this.dir = dir;
+            this.delegate = Checks.dirWritable(dir);
+        }
+
+        @Override
+        public String id() {
+            return delegate.id();
+        }
+
+        @Override
+        public String description() {
+            return delegate.description();
+        }
+
+        @Override
+        public Severity severity() {
+            return delegate.severity();
+        }
+
+        @Override
+        public boolean appliesTo(CheckContext ctx) {
+            return flow.dataDirectories(ctx.node()).contains(dir) && delegate.appliesTo(ctx);
+        }
+
+        @Override
+        public CheckResult run(CheckContext ctx) {
+            return delegate.run(ctx);
+        }
+    }
+
+    /** 建数据目录；只在用到这个目录的节点上执行。 */
+    private static final class DataDirStep extends Step {
+        private final PageFlow flow;
+        private final String dir;
+        private final Step delegate;
+
+        DataDirStep(PageFlow flow, String dir) {
+            this.flow = flow;
+            this.dir = dir;
+            this.delegate = Steps.ensureDir(dir, PathKind.DATA);
+        }
+
+        @Override
+        public String id() {
+            return delegate.id();
+        }
+
+        @Override
+        public String describe(PlanContext ctx) {
+            return delegate.describe(ctx);
+        }
+
+        @Override
+        public void execute(StepContext ctx) {
+            if (flow.dataDirectories(ctx.node()).contains(dir)) {
+                delegate.execute(ctx);
+            }
+        }
     }
 
     /** 有服务要注册时，先确认目标平台有服务托管方式（systemd / WinSW），避免装到一半才失败。 */

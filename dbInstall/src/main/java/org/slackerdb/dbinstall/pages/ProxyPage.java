@@ -33,8 +33,7 @@ public class ProxyPage extends FormPage {
 
     @Override
     public boolean isVisible() {
-        Operation op = OperationPage.op(this::getString);
-        return (op == Operation.CREATE_DATABASE || op == Operation.ALTER_DATABASE)
+        return (DatabasePage.creates(vars()) || DatabasePage.op(vars()) == Operation.ALTER_DATABASE)
                 && getList(Keys.COMPONENTS).contains("dbproxy");
     }
 

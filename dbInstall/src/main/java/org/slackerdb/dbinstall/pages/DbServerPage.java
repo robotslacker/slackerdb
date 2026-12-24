@@ -16,7 +16,7 @@ import org.slackerdb.installer.Variables;
 import java.util.Objects;
 
 /**
- * dbserver 实例设置（createDatabase / alterDatabase）。高级参数由 {@code parameters.yaml} 驱动：
+ * dbserver 实例设置（createDatabase / alterDatabase，以及 install 时一并创建的库）。高级参数由 {@code parameters.yaml} 驱动：
  * 新增一个参数只需改那个文件和消息文件里的说明。
  */
 public class DbServerPage extends FormPage {
@@ -35,7 +35,8 @@ public class DbServerPage extends FormPage {
         addDirectoryField(Keys.SERVER_DATADIR, msg("page.server.dataDir"))
                 .defaultValueFrom(() -> onWindows() ? "C:\\slackerdb-data" : "/var/lib/slackerdb")
                 .dataDirectory().help(msg("page.server.dataDir.help"))
-                .visibleWhen(v -> DatabasePage.op(v) == Operation.CREATE_DATABASE && type(v).isSingleNode());
+                .visibleWhen(v -> DatabasePage.creates(v) && type(v).isSingleNode())
+                .onlyOnNodes(() -> getList(Keys.DB_NODES));
         addTextField(Keys.SERVER_MEMORY, msg("page.server.memory")).optional().placeholder("60%")
                 .help(msg("page.server.memory.help"));
         addTextField(Keys.SERVER_JVM, msg("page.server.jvm")).defaultValue("-Xms4g -Xmx4g").optional()
@@ -90,8 +91,7 @@ public class DbServerPage extends FormPage {
 
     @Override
     public boolean isVisible() {
-        Operation op = OperationPage.op(this::getString);
-        return op == Operation.CREATE_DATABASE || op == Operation.ALTER_DATABASE;
+        return DatabasePage.creates(vars()) || DatabasePage.op(vars()) == Operation.ALTER_DATABASE;
     }
 
     @Override

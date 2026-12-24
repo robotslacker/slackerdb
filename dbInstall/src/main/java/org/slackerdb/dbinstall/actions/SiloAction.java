@@ -68,6 +68,7 @@ public class SiloAction extends DbAction {
             // 多个目录时 silo 缺省拒绝与系统盘在同一文件系统的目录。门槛设为 1 字节就没有磁盘会被当作系统盘
             setEnv("MINIO_ROOTDRIVE_THRESHOLD_SIZE", "1");
             setWorkDir(l.logDir("silo"));
+            setAlwaysStart(true);   // 建存储桶和共享存储探针要用
             setWaitForPort(silo.port(), Duration.ofSeconds(60));
         }
     }

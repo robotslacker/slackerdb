@@ -2,11 +2,19 @@ package org.slackerdb.dbinstall.pages;
 
 import org.slackerdb.dbinstall.Keys;
 import org.slackerdb.dbinstall.Operation;
+import org.slackerdb.dbinstall.Targets;
+import org.slackerdb.dbinstall.actions.ConsoleAction;
+import org.slackerdb.dbinstall.actions.ReplicateDatabasesAction;
 import org.slackerdb.dbinstall.actions.SharedProbeAction;
+import org.slackerdb.dbinstall.model.Instance;
+import org.slackerdb.dbinstall.model.NodeLayout;
+import org.slackerdb.dbinstall.model.Parameters;
 import org.slackerdb.dbinstall.model.SharedSettings;
 import org.slackerdb.dbinstall.model.SiloSettings;
 import org.slackerdb.installer.FinishPage;
 import org.slackerdb.installer.Host;
+import org.slackerdb.installer.NodesPage;
+import org.slackerdb.installer.ServiceOptionsPage;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -21,7 +29,8 @@ public class DbFinishPage extends FinishPage {
     public void onEnter() {
         Operation op = OperationPage.op(this::getString);
         String db = getString(Keys.DB_NAME);
-        setSuccessMessage(msg("finish." + op.value(), db == null ? "" : db));
+        boolean installWithDb = op == Operation.INSTALL && DatabasePage.creates(vars());
+        setSuccessMessage(msg(installWithDb ? "finish.installWithDatabase" : "finish." + op.value(), db == null ? "" : db));
         setFailureMessage(msg("finish.failed"));
         super.onEnter();
         if (!isSucceeded()) {
@@ -39,28 +48,78 @@ public class DbFinishPage extends FinishPage {
                 set(Keys.REMOVE_NODES, null);
                 setResponseFileChanged();
             }
-            case ALTER_DATABASE -> info(msg("finish.alter.restart", restartCommand(db)));
-            case INSTALL -> {
-                SiloSettings silo = isCluster() ? SiloSettings.fromVars(this::getString, this::getNodeDirs) : null;
-                if (silo != null) {
-                    info(msg("finish.silo", String.join(", ", silo.hosts()), silo.consoleUrl()));
-                }
-            }
+            case ALTER_DATABASE -> info(msg("finish.alter.restart", serviceCommand("restart",
+                    List.of("slackerdb-" + db + "-server", "slackerdb-" + db + "-proxy"))));
+            case INSTALL -> listNodes();
             default -> {
             }
+        }
+        if (DbSummaryPage.startsServices(vars()) && !getBool(ServiceOptionsPage.START)) {
+            info(msg("finish.notStarted", serviceCommand("start", newServices(op))));
         }
         if (op.installsProgram() && isCluster()) {
             checkSharedVisibility();
         }
     }
 
-    /** 重启命令；Linux 与 Windows 节点混合时两种都给出，Windows 的程序目录可能各不相同。 */
-    private String restartCommand(String db) {
+    /** 逐个节点列出装好的服务和访问地址。 */
+    private void listNodes() {
+        SiloSettings silo = isCluster() ? SiloSettings.fromVars(this::getString, this::getNodeDirs) : null;
+        Instance db = DatabasePage.creates(vars()) ? Instance.fromVars(this::getString, Parameters.defaults()) : null;
+        StringBuilder out = new StringBuilder();
+        for (String node : getNodes()) {
+            String address = silo != null && silo.runsOn(node) ? silo.addressOf(node)
+                    : NodesPage.LOCAL.equals(node) ? localAddress() : node;
+            List<String> items = new ArrayList<>();
+            if (getList(Keys.COMPONENTS).contains("dbdesk")) {
+                items.add(msg("finish.node.desk", SiloSettings.url(address, getInt(Keys.CONSOLE_PORT))));
+            }
+            if (silo != null && silo.runsOn(node)) {
+                items.add(msg("finish.node.siloConsole", silo.consoleUrl(node)));
+                items.add(msg("finish.node.siloS3", silo.endpoint(node)));
+            }
+            if (db != null && Targets.includes(Operation.CREATE_DATABASE, this::getList, node)) {
+                items.add(db.proxyEnabled() ? msg("finish.node.databaseProxy", db.name(), address, db.port(), db.proxyPort())
+                        : msg("finish.node.database", db.name(), address, db.port()));
+            }
+            if (!items.isEmpty()) {
+                out.append('\n').append(msg("finish.node", node));
+                items.forEach(i -> out.append("\n    ").append(i));
+            }
+        }
+        if (!out.isEmpty()) {
+            info(msg("finish.nodes") + out + (silo == null ? "" : "\n" + msg("finish.siloLogin")));
+        }
+    }
+
+    /** 本次注册的、按用户的选择没有启动的服务。 */
+    private List<String> newServices(Operation op) {
+        List<Instance> dbs = op == Operation.ADD_NODES
+                ? ReplicateDatabasesAction.references(getString(Keys.INTERNAL_REFERENCE))
+                : DatabasePage.creates(vars()) ? List.of(Instance.fromVars(this::getString, Parameters.defaults())) : List.of();
+        List<String> out = new ArrayList<>();
+        for (Instance i : dbs) {
+            out.add(i.serverService());
+            if (i.proxyEnabled()) {
+                out.add(i.proxyService());
+            }
+        }
+        if (op.installsProgram() && getList(Keys.COMPONENTS).contains("dbdesk")) {
+            out.add(ConsoleAction.SERVICE);
+        }
+        return out;
+    }
+
+    /** 启动或重启服务的命令；Linux 与 Windows 节点混合时两种都给出，Windows 的程序目录可能各不相同。 */
+    private String serviceCommand(String verb, List<String> services) {
         java.util.Set<String> out = new java.util.LinkedHashSet<>();
         for (Host h : hosts()) {
-            out.add(h.isWindows() ? new org.slackerdb.dbinstall.model.NodeLayout(h.installDir(), true)
-                    .path("service/slackerdb-" + db + "-server.exe") + " restart"
-                    : "sudo systemctl restart slackerdb-" + db + "-server slackerdb-" + db + "-proxy");
+            if (h.isWindows()) {
+                NodeLayout l = new NodeLayout(h.installDir(), true);
+                services.forEach(s -> out.add(l.path("service/" + s + ".exe") + " " + verb));
+            } else {
+                out.add("sudo systemctl " + verb + " " + String.join(" ", services));
+            }
         }
         return String.join("\n", out);
     }

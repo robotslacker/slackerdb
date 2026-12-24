@@ -73,7 +73,7 @@ public class SelectSoftwareTargetPage extends InstallerPage {
         if (!r.passed()) {
             return Result.error(DIR, r.actual() + (r.hint() == null ? "" : I18n.t("common.hintSuffix", r.hint())));
         }
-        for (String data : flow().dataDirectories()) {
+        for (String data : flow().dataDirectories(host.name())) {
             if (TargetPaths.isSameOrUnder(dir, data)) {
                 return Result.error(DIR, I18n.t("page.target.insideData", data));
             }

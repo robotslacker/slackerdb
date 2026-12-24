@@ -46,11 +46,18 @@ public class PosixProbe implements SystemProbe {
 
     @Override
     public boolean isPortListening(int port) {
-        String p = Integer.toString(port);
-        String script = "if command -v ss >/dev/null 2>&1; then ss -ltnH | awk '{print $4}'; "
-                + "else netstat -an 2>/dev/null | grep -i listen | awk '{print $4}'; fi "
-                + "| grep -Eq '[:.]" + p + "$'";
-        return sh(script).ok();
+        // Linux 直接读内核的监听表（0A = LISTEN），不依赖 ss、netstat 是否安装
+        int code = sh("if [ -r /proc/net/tcp ]; then cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | grep -Eiq '"
+                + listening(port) + "'; exit $?; fi; "
+                + "netstat -an 2>/dev/null | grep -i listen | awk '{print $4}' | grep -Eq '[:.]" + port + "$' && exit 0; exit 2")
+                .exitCode();
+        // 没有监听表，netstat 里也没有（可能没安装，或没有权限看到）：不能就此当作空闲，实际连一次
+        return code == 0 || (code != 1 && canConnect("127.0.0.1", port, 2));
+    }
+
+    /** /proc/net/tcp 中正在监听 {@code port} 的行（grep -Ei 的正则）。 */
+    static String listening(int port) {
+        return "^ *[0-9]+: [0-9A-F]+:" + String.format("%04X", port) + " [0-9A-F]+:[0-9A-F]+ 0A ";
     }
 
     @Override

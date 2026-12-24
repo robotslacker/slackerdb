@@ -20,6 +20,17 @@ public class SummaryPage extends InstallerPage {
         setNextLabel(I18n.t("page.summary.next"));
     }
 
+    /**
+     * 在摘要下面增加选项“安装完成后立即启动服务”（变量 {@code service.start}，缺省启动），在 {@link #init()} 中调用。
+     * 所有 {@link ServiceAction} 都遵从它，{@code setAlwaysStart} 的除外。用了 {@link ServiceOptionsPage} 时不需要：那一页已有这个选项。
+     *
+     * @param visible 什么时候显示（例如本次操作会启动服务时）；不显示时总是启动
+     */
+    protected final Field addStartOption(java.util.function.Predicate<Variables> visible) {
+        return addCheckbox(ServiceOptionsPage.START, I18n.t("page.summary.start")).defaultValue(true)
+                .help(I18n.t("page.summary.startHelp")).visibleWhen(visible);
+    }
+
     @Override
     protected String defaultTitle() {
         return I18n.t("page.summary.title");
@@ -29,6 +40,9 @@ public class SummaryPage extends InstallerPage {
     public Map<String, List<String>> summary() {
         Map<String, List<String>> out = new LinkedHashMap<>();
         for (InstallerPage p : flow().visiblePages()) {
+            if (p == this) {
+                continue;   // 本页的选项就显示在下面
+            }
             List<String> lines = new ArrayList<>();
             for (Field f : p.getFields()) {
                 if (!f.isValue() || !f.isSaved() || !f.isVisible(vars())) {
