@@ -77,8 +77,14 @@ public class McpView extends VerticalLayout {
         snippet.setId("mcp-client-config");
         snippet.setReadOnly(true);
         snippet.setWidthFull();
-        snippet.setValue(I18n.t("mcp.client.claudeCode") + "\n"
-                + "claude mcp add --transport http slackerdb " + url + "\n\n"
+        snippet.setValue(I18n.t("mcp.client.deepseek") + "\n"
+                + "- insert:\n"
+                + "    - id: mcp-slacker\n"
+                + "      name: '@deepseek-ai/dsh-mcp-client'\n"
+                + "      config:\n"
+                + "        serverName: slacker\n"
+                + "        transport: streamable-http\n"
+                + "        url: '" + url + "'\n\n"
                 + I18n.t("mcp.client.json") + "\n"
                 + "{\n  \"mcpServers\": {\n    \"slackerdb\": { \"type\": \"http\", \"url\": \"" + url + "\" }\n  }\n}");
         Span hint = new Span(I18n.t("mcp.client.hint", url));

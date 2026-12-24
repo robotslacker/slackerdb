@@ -160,11 +160,11 @@ image::../images/img/dbdesk-data-service-test.png[试调用]
 [[dbdesk-mcp]]
 === MCP
 
-dbserver 在管理端口上提供 MCP 服务器，AI 助手（Claude Code、Cursor 等 MCP 客户端）连上后可以查看表结构、执行 SQL、调用数据服务（协议与工具详见 <<mcp-chapter>> 一章）。菜单 **MCP** 是它的管理界面。和数据服务页一样，这个页面需要连接时填了管理端口。
+dbserver 在管理端口上提供 MCP 服务器，AI 助手（DeepSeek Harness、Cursor 等 MCP 客户端）连上后可以查看表结构、执行 SQL、调用数据服务（协议与工具详见 <<mcp-chapter>> 一章）。菜单 **MCP** 是它的管理界面。和数据服务页一样，这个页面需要连接时填了管理端口。
 
 ==== 连接 MCP 客户端
 
-页面顶部的 **连接 MCP 客户端** 展开后给出本实例的 MCP 地址（`http://<管理口>/mcp`，Streamable HTTP），以及可以直接复制的配置：Claude Code 的 `claude mcp add` 命令，和多数客户端通用的 `mcpServers` JSON。
+页面顶部的 **连接 MCP 客户端** 展开后给出本实例的 MCP 地址（`http://<管理口>/mcp`，Streamable HTTP），以及可以直接复制的配置：DeepSeek Harness 的 profile 补丁（见 <<mcp-connect>>），和多数客户端通用的 `mcpServers` JSON。
 
 image::../images/img/dbdesk-mcp-client.png[连接 MCP 客户端]
 

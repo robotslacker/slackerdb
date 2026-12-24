@@ -30,7 +30,9 @@ include::09-MCP.adoc[]
 
 include::10-SQL-REPL服务器.adoc[]
 
-include::11-嵌入与安全.adoc[]
+include::11-嵌入到应用程序.adoc[]
+
+include::15-数据安全.adoc[]
 
 include::12-dbcli命令行客户端.adoc[]
 

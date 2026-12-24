@@ -1,0 +1,38 @@
+== 嵌入到应用程序
+
+数据库服务器和数据库代理都可以在你的 Java 程序里直接启动，不需要单独的进程。
+
+=== 在你的代码中嵌入数据库服务器
+
+....
+  // 创建配置，并按需修改
+  ServerConfiguration serverConfiguration = new ServerConfiguration();
+  serverConfiguration.setPort(4309);
+  serverConfiguration.setData("data1");
+
+  // 初始化数据库
+  DBInstance dbInstance = new DBInstance(serverConfiguration);
+
+  // 启动数据库
+  dbInstance.start();
+
+  // 关闭数据库
+  dbInstance.stop();
+
+  // 目前支持同时启动多个实例。
+  // 但每个实例必须有自己的端口和实例名。
+....
+
+=== 在你的代码中嵌入数据库代理
+
+....
+    ServerConfiguration proxyConfiguration = new ServerConfiguration();
+    proxyConfiguration.setPort(dbPort);
+    ProxyInstance proxyInstance = new ProxyInstance(proxyConfiguration);
+    proxyInstance.start();
+
+    // 等待服务器就绪
+    while (!proxyInstance.instanceState.equalsIgnoreCase("RUNNING")) {
+        Sleeper.sleep(1000);
+    }
+....

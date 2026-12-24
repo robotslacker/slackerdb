@@ -190,11 +190,11 @@ services belong on a trusted internal network. Do not expose the management port
 [[dbdesk-mcp]]
 === MCP
 
-dbserver runs an MCP server on the management port. An AI assistant (an MCP client such as Claude Code or Cursor) connected to it can look at tables, run SQL and call data services (see <<mcp-chapter>> for the protocol and tools). The **MCP** menu is its management page. Like the data services page, it needs a connection with a management port.
+dbserver runs an MCP server on the management port. An AI assistant (an MCP client such as the DeepSeek Harness or Cursor) connected to it can look at tables, run SQL and call data services (see <<mcp-chapter>> for the protocol and tools). The **MCP** menu is its management page. Like the data services page, it needs a connection with a management port.
 
 ==== Connecting an MCP client
 
-**Connect an MCP client** at the top of the page expands to show this instance's MCP endpoint (`http://<management port>/mcp`, Streamable HTTP) and configuration to copy: the `claude mcp add` command for Claude Code, and the `mcpServers` JSON most other clients use.
+**Connect an MCP client** at the top of the page expands to show this instance's MCP endpoint (`http://<management port>/mcp`, Streamable HTTP) and configuration to copy: the profile patch for the DeepSeek Harness (see <<mcp-connect>>), and the `mcpServers` JSON most other clients use.
 
 image::../images/img/dbdesk-mcp-client.png[Connecting an MCP client]
 

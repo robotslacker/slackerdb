@@ -102,7 +102,8 @@ class McpViewTest {
         // 2. 客户端配置片段给出本实例的地址
         page.click("#mcp-client vaadin-details-summary");
         String snippet = page.locator("#mcp-client-config textarea").inputValue();
-        assertTrue(snippet.contains("claude mcp add --transport http slackerdb " + MANAGEMENT + "/mcp"), snippet);
+        assertTrue(snippet.contains("name: '@deepseek-ai/dsh-mcp-client'"), snippet);
+        assertTrue(snippet.contains("url: '" + MANAGEMENT + "/mcp'"), snippet);
         assertTrue(snippet.contains("\"url\": \"" + MANAGEMENT + "/mcp\""), snippet);
         shoot(page, "client.png", 900);
         page.click("#mcp-client vaadin-details-summary");

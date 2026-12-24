@@ -1,7 +1,42 @@
+[[connection-pool]]
 == Connection Pool
 
-* Data service API: uses the main pool.
-* MCP: uses the main pool and shares its connection limit with the data service API.
-* PostgreSQL-protocol clients (dbcli/psql/JDBC): use the main pool.
-* Management definitions and portal access records: use the main pool.
-* SQL REPL: does not use the pool. Each session duplicates `backendSysConnection` and closes it at session end, so it does not consume the pool's `max_connections`. At most `repl_max_connections` sessions may exist; excess sessions are rejected immediately with `Too much connections.`
+The server manages its database connections in one pool. A client such as psql, JDBC or dbcli holds one connection from the moment it connects until it disconnects; data services and MCP hold one only while they run.
+
+The parameters are set in `dbserver.conf` and take effect after a restart. The defaults fit most cases; usually only `max_connections` needs adjusting to the number of clients.
+
+[cols="30,12,27,31",options="header"]
+|===
+| Parameter | Default | Meaning | Recommendation
+
+| `max_connections`
+| 256
+| Upper limit on connections, shared by all clients, data services and MCP. When it is reached, a new request waits up to 30 seconds and then fails
+| More than the sum of the pool limits of your applications, plus 10% to 20% for data services, MCP and administration tools. It only limits the number of connections; raising it does not make queries faster
+
+| `connection_pool_minimum_idle`
+| 3
+| Idle connections kept ready. They are created at startup and topped up in the background
+| Usually leave it alone. With many short connections or sudden bursts of requests, try 10 to 20. It must not exceed `connection_pool_maximum_idle`, or the server does not start
+
+| `connection_pool_maximum_idle`
+| 10
+| The most idle connections to keep; extra ones are closed in the background. `0` means no limit
+| About the number of connections normally in use at the same time. Too small, and connections are opened and closed over and over; too large only costs some memory
+
+| `connection_pool_maximum_lifecycle_time`
+| 900000 (15 minutes)
+| How long a connection may be used after it was created, in milliseconds. It is replaced when idle or returned; a connection in use is never interrupted. `0` means no limit
+| Keep the default. A very short value, such as a few seconds, defeats the purpose of the pool
+|===
+
+SQL REPL sessions do not use the pool. Their number is limited separately by `repl_max_connections` (64 by default); sessions beyond it are rejected at once.
+
+For example, with 4 applications whose pools allow 50 connections each, data services in use as well, and about 30 connections normally busy at the same time:
+
+[source,properties]
+----
+max_connections=240
+connection_pool_minimum_idle=10
+connection_pool_maximum_idle=30
+----

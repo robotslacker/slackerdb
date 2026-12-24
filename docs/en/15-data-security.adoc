@@ -1,41 +1,6 @@
-== Embedding and Security
+[[data-security]]
+== Data Security
 
-=== Embed the db server in your code
-
-....
-  // create configuration,  and update as your need
-  ServerConfiguration serverConfiguration = new ServerConfiguration();
-  serverConfiguration.setPort(4309);
-  serverConfiguration.setData("data1");
-
-  // init database
-  DBInstance dbInstance = new DBInstance(serverConfiguration);
-
-  // startup database
-  dbInstance.start();
-
-  // shutdown database
-  dbInstance.stop();
-
-  // We currently supports starting multiple instances running at the same time.
-  // But each instance must have his own port and instance name.
-....
-
-=== Embed the db proxy in your code
-
-....
-    ServerConfiguration proxyConfiguration = new ServerConfiguration();
-    proxyConfiguration.setPort(dbPort);
-    ProxyInstance proxyInstance = new ProxyInstance(proxyConfiguration);
-    proxyInstance.start();
-
-    // Waiting for server ready
-    while (!proxyInstance.instanceState.equalsIgnoreCase("RUNNING")) {
-        Sleeper.sleep(1000);
-    }
-....
-
-=== Data Security
 Based on DuckDB's secure encryption mechanism, we support data encryption.
 
 To use this feature, you need to:

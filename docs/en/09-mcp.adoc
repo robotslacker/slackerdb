@@ -15,26 +15,8 @@ model for the user, without MCP (`/aichat`), belong to data services; see <<data
 === Connecting a client
 
 The MCP endpoint is `http://<host>:<port_x>/mcp` on the **management** port, over Streamable HTTP. Nothing else has to be
-configured: the built-in tools work out of the box. The MCP page of dbDesk shows the address of the instance and the snippets
-below, ready to copy (see <<dbdesk-mcp>>).
-
-Claude Code:
-
-[source,shell]
-----
-claude mcp add --transport http slackerdb http://127.0.0.1:18080/mcp
-----
-
-Clients that use `mcpServers` JSON (Cursor, Claude Desktop and others):
-
-[source,json]
-----
-{
-  "mcpServers": {
-    "slackerdb": { "type": "http", "url": "http://127.0.0.1:18080/mcp" }
-  }
-}
-----
+configured: the built-in tools work out of the box. The example below uses the DeepSeek Harness. The MCP page of dbDesk shows
+the address of the instance and the configuration snippets, ready to copy (see <<dbdesk-mcp>>).
 
 ==== Example: DeepSeek Harness
 
@@ -53,7 +35,7 @@ java -jar slackerdb-dbserver-0.2.3-standalone.jar --conf conf/dbserver.conf \
 `--mcp-config` is deliberately left out here: it is optional, the built-in tools exist without it, and it only
 declares your own extra tools and resources (see <<mcp-config>>).
 
-**2. Point the client at `http://<host>:18080/mcp`** using the Streamable HTTP transport. For the DeepSeek
+**2. Point the client at `http://<host>:18080/mcp`** using the Streamable HTTP transport. In the DeepSeek
 Harness, add one row to the profile patch (`$DSH_HOME/profiles/<profile>/cordis.patch.yml`):
 
 [source,yaml]
@@ -88,6 +70,19 @@ Run SELECT 42 AS answer with mcp__slacker__run_sql and tell me the result.
 //    leading bracket as a character reference avoids that and renders identically.
 The model calls `+mcp__slacker__run_sql+` and gets back `rows = &#91;[42]]`. Naming no tool also works
 ("query SELECT 42 AS answer with SlackerDB's MCP tools"), but naming it makes the hit certain.
+
+==== Other clients
+
+Most clients, Cursor for example, are configured with `mcpServers` JSON:
+
+[source,json]
+----
+{
+  "mcpServers": {
+    "slackerdb": { "type": "http", "url": "http://127.0.0.1:18080/mcp" }
+  }
+}
+----
 
 [[mcp-capabilities]]
 === What an agent can do

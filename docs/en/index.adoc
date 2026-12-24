@@ -30,7 +30,9 @@ include::09-mcp.adoc[]
 
 include::10-sql-repl.adoc[]
 
-include::11-embedding-and-security.adoc[]
+include::11-embedding.adoc[]
+
+include::15-data-security.adoc[]
 
 include::12-dbcli.adoc[]
 

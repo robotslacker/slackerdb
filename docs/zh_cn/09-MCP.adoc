@@ -14,25 +14,7 @@ SlackerDB 在管理端口上运行一个 Model Context Protocol（模型上下�
 === 接上客户端
 
 MCP 端点是**管理端口**上的 `http://<host>:<port_x>/mcp`，传输方式为 Streamable HTTP，不需要任何额外配置，
-内置工具开箱即用。dbDesk 的 MCP 页面会给出本实例的地址和下面这些配置片段，可以直接复制（见 <<dbdesk-mcp>>）。
-
-Claude Code：
-
-[source,shell]
-----
-claude mcp add --transport http slackerdb http://127.0.0.1:18080/mcp
-----
-
-使用 `mcpServers` JSON 的客户端（Cursor、Claude Desktop 等）：
-
-[source,json]
-----
-{
-  "mcpServers": {
-    "slackerdb": { "type": "http", "url": "http://127.0.0.1:18080/mcp" }
-  }
-}
-----
+内置工具开箱即用。下面以 DeepSeek Harness 为例。dbDesk 的 MCP 页面会给出本实例的地址和配置片段，可以直接复制（见 <<dbdesk-mcp>>）。
 
 ==== 示例：DeepSeek Harness
 
@@ -50,8 +32,8 @@ java -jar slackerdb-dbserver-0.2.3-standalone.jar --conf conf/dbserver.conf \
 `--mcp-config` 这里刻意不写：它本就可选，内置工具无需任何配置即可使用，它只是用来额外声明自己的工具与资源
 （见 <<mcp-config>>）。
 
-**2. 让客户端连到 `http://<host>:18080/mcp`**，传输方式选 Streamable HTTP。以 DeepSeek Harness 为例，
-在 profile 补丁（`$DSH_HOME/profiles/<profile>/cordis.patch.yml`）里加一行：
+**2. 让客户端连到 `http://<host>:18080/mcp`**，传输方式选 Streamable HTTP。
+在 DeepSeek Harness 的 profile 补丁（`$DSH_HOME/profiles/<profile>/cordis.patch.yml`）里加一行：
 
 [source,yaml]
 ----
@@ -81,6 +63,19 @@ java -jar slackerdb-dbserver-0.2.3-standalone.jar --conf conf/dbserver.conf \
 //    严格的解析器会报 "Block ID pattern invalid"；故首方括号改用字符引用 &#91;，渲染结果不变。
 模型会调用 `+mcp__slacker__run_sql+`，拿到 `rows = &#91;[42]]`。不点名也能用
 （"用 SlackerDB 的 MCP 工具查一下 SELECT 42 AS answer"），但把工具名写出来命中率最稳。
+
+==== 其他客户端
+
+多数客户端（例如 Cursor）使用 `mcpServers` JSON 配置：
+
+[source,json]
+----
+{
+  "mcpServers": {
+    "slackerdb": { "type": "http", "url": "http://127.0.0.1:18080/mcp" }
+  }
+}
+----
 
 [[mcp-capabilities]]
 === agent 能做什么

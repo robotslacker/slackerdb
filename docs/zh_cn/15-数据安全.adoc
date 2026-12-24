@@ -1,0 +1,15 @@
+[[data-security]]
+== 数据安全
+
+基于 DuckDB 的安全加密机制，我们支持数据加密。
+
+要使用此功能，你需要：
+
+1. 安装 DuckDB 的 `httpfs` 扩展（与 DuckDB 版本、平台一致），放在 `extension_dir` 下；`extension_dir` 为空时是 `~/.duckdb/extensions`。
+   没有它，加密库只能以只读方式打开，创建或读写都会报错。服务端不会自动下载扩展；dbInstall 安装包已自带。
+2. 将参数 data_encrypt 设置为 true。
+3. 通过以下三种方式之一设置数据库密钥：
+     . 环境变量：SLACKERDB_<dbName>_KEY（其中 <dbName> 替换为你的数据库实例名称）。
+     . Java 属性：启动程序时以 -DSLACKERDB_<dbName>_KEY=... 指定。
+     . 启动后通过语句指定：ALTER DATABASE <dbName> SET Encrypt Key <key>。
+       密钥含字母、数字、下划线以外的字符时用单引号括起来，其中的单引号写成两个，例如 'my-k''ey'。

@@ -1,7 +1,42 @@
+[[connection-pool]]
 == 连接池
 
-* 数据服务 API：使用主连接池。
-* MCP：使用主连接池，与数据服务 API 共享连接上限。
-* PostgreSQL 协议客户端（dbcli/psql/JDBC）：使用主连接池。
-* 管理端的定义存储（Definition）和 Portal 访问记录：使用主连接池。
-* SQL REPL：不使用连接池；每个会话复制 `backendSysConnection`，会话结束即关闭，不占用池的 `max_connections`。最多 `repl_max_connections` 个并发会话，超出立即返回 `Too much connections.`。
+服务器用一个连接池管理数据库连接。psql、JDBC、dbcli 等客户端从连上到断开一直占用一个连接；数据服务和 MCP 只在执行期间占用。
+
+参数写在 `dbserver.conf` 里，修改后重启生效。多数情况用默认值即可，通常只需要按客户端数量调整 `max_connections`。
+
+[cols="30,12,27,31",options="header"]
+|===
+| 参数 | 默认值 | 含义 | 设置建议
+
+| `max_connections`
+| 256
+| 连接总数上限，所有客户端、数据服务和 MCP 共用。用满后新请求最多等 30 秒，仍没有空位就报错
+| 大于各应用连接池上限之和，再给数据服务、MCP 和管理工具留 10%～20% 余量。它只限制连接数，不会让查询变快
+
+| `connection_pool_minimum_idle`
+| 3
+| 随时备好的空闲连接数，启动时就建好，用掉后在后台补足
+| 一般不用改。短连接多或经常突然来一批请求时，可调到 10～20；不能大于 `connection_pool_maximum_idle`，否则无法启动
+
+| `connection_pool_maximum_idle`
+| 10
+| 最多保留多少空闲连接，多出的会在后台关闭。`0` 表示不限制
+| 设为平时同时使用的连接数左右。太小会反复新建和关闭连接，太大只是多占一些内存
+
+| `connection_pool_maximum_lifecycle_time`
+| 900000（15 分钟）
+| 一个连接从创建起最多使用多久，单位毫秒。到期后在空闲或归还时更换，不会中断正在使用的连接。`0` 表示不限制
+| 保持默认。不建议设得很短（例如几秒），否则连接池起不到复用的作用
+|===
+
+SQL REPL 的会话不占用连接池，数量由 `repl_max_connections` 单独限制（默认 64），超出时立即报错。
+
+例如，有 4 个应用，每个应用的连接池上限是 50，另外还使用数据服务，平时约有 30 个连接同时在用：
+
+[source,properties]
+----
+max_connections=240
+connection_pool_minimum_idle=10
+connection_pool_maximum_idle=30
+----
