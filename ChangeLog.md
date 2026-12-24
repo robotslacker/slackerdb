@@ -12,13 +12,6 @@
 - **MCP**：数据服务自动成为 MCP 工具，参数可以声明类型和说明。
 - **客户端兼容性**：改进 PostgreSQL JDBC、DBeaver、psycopg2/3、psqlODBC 和 postgres_fdw 的支持。
 
-### 升级注意
-
-- 系统库文件由 `<库名>.sys.db` 改为 `<库名>.sysaux.db`，需要写入时才创建；旧文件中的内容不会自动迁移。
-- dbDesk 旧格式的仪表板和门户定义不能继续使用，需要重新创建。
-- 单独的“MCP 服务”注册已取消，`mcp_config` 中的 `services` 段会被忽略，请改用数据服务。
-- dbsyncer 的 PostgreSQL 源库必须是 PostgreSQL 18。
-
 ### Highlights
 
 - **Multi-node clusters**: several dbservers share one DuckLake and every node can read and write. The metadata database can be moraine (on object storage, with automatic election and failover), PostgreSQL or Quack.
@@ -28,10 +21,3 @@
 - **dbDesk**: dashboard and portal designers, linked widgets, SQL completion, and new pages for data services, data sync and MCP.
 - **MCP**: data services become MCP tools automatically; their parameters can declare types and descriptions.
 - **Client compatibility**: better support for PostgreSQL JDBC, DBeaver, psycopg2/3, psqlODBC and postgres_fdw.
-
-### Upgrade notes
-
-- The system database file is now `<name>.sysaux.db` instead of `<name>.sys.db` and is only created when something has to be written. The contents of an old file are not migrated.
-- Dashboards and portals in the old dbDesk format no longer work and have to be created again.
-- The separate "MCP service" registry is gone and the `services` section of `mcp_config` is ignored; use data services instead.
-- dbsyncer requires PostgreSQL 18 for PostgreSQL sources.
