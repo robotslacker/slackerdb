@@ -577,7 +577,7 @@ public class DataServicesView extends VerticalLayout {
             }
         });
         upload.setId("data-service-upload");
-        UploadTexts.apply(upload);
+        UploadTexts.apply(upload, dialogStatus::setText);
         upload.setMaxFiles(1);
         upload.setAcceptedFileExtensions(".service", ".json");
         upload.setMaxFileSize(20 * 1024 * 1024);

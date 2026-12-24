@@ -205,7 +205,7 @@ public class ImportView extends VerticalLayout {
             }
         });
         upload.setId("import-upload");
-        UploadTexts.apply(upload);
+        UploadTexts.apply(upload, status::setText);
         upload.setMaxFiles(1);
         upload.setAcceptedFileExtensions(".csv", ".txt");
         upload.setMaxFileSize(100 * 1024 * 1024);

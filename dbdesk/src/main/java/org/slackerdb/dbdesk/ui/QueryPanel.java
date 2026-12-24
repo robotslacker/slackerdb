@@ -183,7 +183,7 @@ public class QueryPanel extends VerticalLayout {
         loadScriptButton.setId("load-script-button" + idSuffix);
         loadScriptButton.addThemeVariants(ButtonVariant.LUMO_TERTIARY);
         loadScript.setUploadButton(loadScriptButton);
-        UploadTexts.apply(loadScript);
+        UploadTexts.apply(loadScript, status::setText);
 
         grid.setId("result-grid" + idSuffix);
         grid.setSizeFull();

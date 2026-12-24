@@ -217,7 +217,7 @@ public class McpView extends VerticalLayout {
                 }
             });
             upload.setId(idPrefix + "-upload");
-            UploadTexts.apply(upload);
+            UploadTexts.apply(upload, dialogStatus::setText);
             upload.setMaxFiles(1);
             upload.setAcceptedFileExtensions(".json", ".tool", ".resource", ".service");
             upload.setMaxFileSize(20 * 1024 * 1024);

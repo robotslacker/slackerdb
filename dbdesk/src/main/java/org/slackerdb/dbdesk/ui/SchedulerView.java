@@ -465,7 +465,7 @@ public class SchedulerView extends VerticalLayout {
             }));
         });
         zipUpload.setId("tpl-import-zip");
-        UploadTexts.apply(zipUpload);
+        UploadTexts.apply(zipUpload, templateResult::setText);
         zipUpload.setMaxFiles(1);
         zipUpload.setAcceptedFileExtensions(".zip");
         zipUpload.setMaxFileSize(50 * 1024 * 1024);

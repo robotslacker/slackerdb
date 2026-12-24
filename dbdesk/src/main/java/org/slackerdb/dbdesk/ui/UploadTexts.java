@@ -3,6 +3,10 @@ package org.slackerdb.dbdesk.ui;
 import com.vaadin.flow.component.upload.Upload;
 import com.vaadin.flow.component.upload.UploadI18N;
 
+import java.util.List;
+import java.util.Locale;
+import java.util.function.Consumer;
+
 /**
  * Vaadin {@link Upload} 自带文案的中文化。
  *
@@ -14,10 +18,13 @@ final class UploadTexts {
     private UploadTexts() {
     }
 
-    static void apply(Upload upload) {
-        if (upload == null) {
-            return;
-        }
+    /**
+     * 设置文案；文件被拒绝（类型不对、太大）时把原因交给 {@code onRejected}。
+     * Upload 自己不显示拒绝原因，不处理的话选错文件就像没有反应。
+     */
+    static void apply(Upload upload, Consumer<String> onRejected) {
+        upload.addFileRejectedListener(event -> onRejected.accept(rejection(
+                event.getFileName(), upload.getAcceptedFileExtensions(), event.getErrorMessage())));
         UploadI18N i18n = new UploadI18N();
         i18n.setAddFiles(new UploadI18N.AddFiles()
                 .setOne(I18n.t("upload.addFile"))
@@ -44,5 +51,13 @@ final class UploadTexts {
                         .setUnexpectedServerError(I18n.t("upload.error.unexpectedServerError"))
                         .setForbidden(I18n.t("upload.error.forbidden"))));
         upload.setI18n(i18n);
+    }
+
+    static String rejection(String fileName, List<String> extensions, String reason) {
+        String name = fileName == null ? "" : fileName;
+        String lower = name.toLowerCase(Locale.ROOT);
+        boolean typeOk = extensions.isEmpty() || extensions.stream().anyMatch(lower::endsWith);
+        return typeOk ? I18n.t("upload.rejected", name, reason)
+                : I18n.t("upload.rejected.type", name, String.join(I18n.t("upload.rejected.join"), extensions));
     }
 }
