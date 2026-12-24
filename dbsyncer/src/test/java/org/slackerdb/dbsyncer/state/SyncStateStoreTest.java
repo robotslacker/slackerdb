@@ -67,7 +67,7 @@ class SyncStateStoreTest {
         assertNull(store.loadCheckpoint("job"));
     }
 
-    /** 0.2.3 建的检查点表没有 gtid_set/server_uuid：initialize() 补列，旧检查点照常读出（不带 GTID）。 */
+    /** 0.2.2 及更早版本建的检查点表没有 gtid_set/server_uuid：initialize() 补列，旧检查点照常读出（不带 GTID）。 */
     @Test
     void initializeAddsGtidColumnsToAnOldCheckpointTable() throws Exception {
         try (var statement = connection.createStatement()) {

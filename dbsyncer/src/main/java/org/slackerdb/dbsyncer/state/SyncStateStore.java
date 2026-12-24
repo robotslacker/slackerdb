@@ -88,7 +88,7 @@ public final class SyncStateStore {
                       updated_at TIMESTAMP%s
                     )
                     """.formatted(table("v$dbsync_checkpoint"), key("job_name")));
-            // 0.2.3 的检查点表没有这两列：补列（幂等），已有检查点照常续传（按 file/position）。
+            // 0.2.2 及更早版本的检查点表没有这两列：补列（幂等），已有检查点照常续传（按 file/position）。
             statement.execute("ALTER TABLE " + table("v$dbsync_checkpoint")
                     + " ADD COLUMN IF NOT EXISTS gtid_set VARCHAR");
             statement.execute("ALTER TABLE " + table("v$dbsync_checkpoint")
