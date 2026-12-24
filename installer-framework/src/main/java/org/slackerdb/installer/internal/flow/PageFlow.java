@@ -1060,7 +1060,7 @@ public final class PageFlow {
         @Override
         public void checkOutcome(org.slackerdb.installer.internal.check.CheckOutcome o) {
             if (o.notable()) {
-                add(o.node(), o.blocking() ? "ERROR" : "WARN", I18n.t("common.kv", o.description(), o.result().actual()));
+                add(o.node(), o.blocking() ? "ERROR" : o.severity() == org.slackerdb.installer.internal.check.Severity.INFO ? "INFO" : "WARN", I18n.t("common.kv", o.description(), o.result().actual()));
             }
         }
 

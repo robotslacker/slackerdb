@@ -43,7 +43,7 @@ NOTE: The default metadata database is moraine: it needs no separate database se
 === Prerequisites
 
 * *Operating system*: Linux x86-64 / aarch64 (glibc 2.28 or later), or Windows 10 / 11 / Server 2019 or later, x86-64.
-* *User*: root is not required. Without root (or passwordless sudo), commands that need privileges, such as registering services, are written to a root script; at the end the installer asks you to run it as root.
+* *User*: root is not required. Without root (or passwordless sudo), commands that need privileges, such as registering services, are written to a root script; at the end the installer asks you to run it as root. If the parent of the installation directory is not writable (such as `/opt`), have root create the installation directory and give it to the installing user first; uninstalling and removing a node then delete its contents and leave the empty directory.
 * *Nodes other than this machine*:
 ** The machine running the installer can log in to every node over SSH with a password or a key (optionally with a passphrase). Host fingerprints are not checked, so use it on a trusted network. In a response file, give the password as `${env:NAME}`; saved response files never contain it in plain text.
 ** The package must carry the programs for the platform of every node (`--targets` when it was built). Nodes may have different platforms, for example Linux and Windows together.
@@ -148,6 +148,46 @@ The package's `samples/` directory has a sample response file for every operatio
 IMPORTANT: For management operations, use the response file of the original installation: keep the `install` section (mode, nodes, SSH, directory, components) and the `shared` section unchanged, and change only `operation` and the matching section. After nodes are added or removed, the installer writes `<name>.new.yaml` next to the original file (the web wizard offers it for download on the finish page) with `install.nodes` updated. Use that file from then on.
 
 === Installing
+
+==== Installing with the web wizard (three-node cluster example)
+
+This example uses the web wizard to install a cluster on three Linux machines, with silo as the shared storage, moraine as the metadata database, and a database named `sales`. A standalone installation follows the same steps without the Shared Storage page. Start `./install.sh` and open the address it prints in a browser.
+
+. On the *Operation* page choose "Install SlackerDB"; on the *Deployment Mode* page choose "Cluster".
++
+image::../images/img/dbinstall-operation-en.png[Choosing the operation]
+
+. *Nodes* page: enter the nodes one at a time with "Add node". A cluster starts with an empty list (use "Add this machine" to include this machine); a standalone installation starts with this machine (`local`). From the second node on, everything except the host name is taken over from the previous node.
++
+image::../images/img/dbinstall-node-en.png[Adding a node]
++
+When all nodes are listed, click "Test connection" to confirm that every node can be reached and can run root operations (needed to register services).
++
+image::../images/img/dbinstall-nodes-en.png[Node list and connection test]
+
+. The *Program Directory* and *Components* pages can usually stay as they are.
+
+. On the *Shared Storage* page choose "Deploy silo", enter the directories of each node and replace the default secret key. See <<dbinstall-silo>> for how to plan the directories and <<dbinstall-metadata>> for the choice of metadata database.
++
+image::../images/img/dbinstall-storage-en.png[Deploying silo]
+
+. Enter the database name on the *Database* page, then the ports, memory limit and JVM options on the *Instance Settings* and *Proxy* pages. Set the memory to suit the machines; the fields are described in <<dbinstall-create>>.
++
+image::../images/img/dbinstall-database-en.png[Creating a database as part of the installation]
+
+. The *System Check* page lists the results for every node, problems first. An `ERROR` must be fixed; then click "Check again". You can confirm a `WARN` and continue. In the picture, port 9001 on 10.0.0.12 is in use by another program.
++
+image::../images/img/dbinstall-check-en.png[The system check finds a port in use]
+
+. Review all settings and the plan on the *Summary* page. Use "Save response file" here: later management operations need the file. The machines are changed only after you click "Install"; the nodes are installed in parallel.
++
+image::../images/img/dbinstall-running-en.png[Installing]
+
+. The *Finish* page lists the addresses of the services on each node.
++
+image::../images/img/dbinstall-finish-en.png[Installation finished]
+
+To verify the installation, connect to one of these addresses with any PostgreSQL client (see <<jdbc-chapter>>); on the proxy port, the proxy chooses the node. Finally, press Ctrl-C in the terminal to stop the wizard.
 
 ==== Standalone installation
 
@@ -350,6 +390,7 @@ When planning nodes and directories:
 * Directories must be empty (or not exist yet) and their paths must not contain spaces. For performance and reliability, put each directory on its own disk; sharing the system disk works too.
 * silo divides the directories of all nodes evenly into sets of 2 to 16 and keeps redundancy within each set. The total must be divisible that way, so 17, for example, does not work; a total of 1 has no redundancy.
 * With at least 3 nodes and the same number of directories on each, reads and writes continue while one node is down. With 2 nodes, only reads work while one is down. The installer warns about such nodes.
+* When a node suddenly loses power or its network, silo cannot answer until its connections to that node time out; meanwhile the databases cannot read or write, on the other nodes either. In a three-node test environment they recovered by themselves after about 70 seconds and no committed data was lost. An orderly reboot of one node interrupted service for about 6 seconds, and stopping only the silo service caused no interruption that we could observe. For planned downtime, shut down or reboot the node normally instead of cutting its power.
 * All silo nodes must have the same platform and synchronized clocks, and the silo port must be open between them and from the other nodes.
 * Registering the service needs root or passwordless sudo.
 * silo is deployed with plain HTTP. Use it on a trusted network only.
@@ -628,7 +669,7 @@ checks:
 
 * Cluster installs on Windows nodes, and on a mix of Linux and Windows nodes, have not yet been verified on real machines, and registering and starting WinSW services has not yet been fully verified in a real Windows service manager.
 * On Windows nodes the shared storage probe runs as the SSH user while the services run as LocalSystem, so a passing probe does not guarantee the services can reach a shared file system. Check that the share grants access to every node's computer account.
-* silo on several nodes has not yet been verified on several real machines, and silo on Windows nodes has not been verified at all.
+* silo on several nodes has been verified on three Linux virtual machines (Ubuntu 24.04, aarch64, two directories each): installation, reads and writes, node outages and uninstallation. silo on Windows nodes has not been verified.
 * S3 supports only the settings DuckDB reads from environment variables (`AWS_*`, `DUCKDB_S3_ENDPOINT`, `DUCKDB_S3_USE_SSL`); other options such as `url_style` cannot be set.
 * dbproxy discovers backends by multicast, so multicast must be allowed between nodes.
 * The memory and disk checks use fixed thresholds (8 GB memory, warning only; 2 GB disk) rather than the databases' memory settings.

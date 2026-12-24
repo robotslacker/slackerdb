@@ -211,17 +211,21 @@ public final class HeadlessRunner {
 
     private void printPlan(PageFlow flow) {
         try {
-            Map<String, List<String>> plan = flow.planDescription();
-            out.println(I18n.t("headless.plan"));
-            plan.forEach((node, steps) -> {
-                out.println(I18n.t("headless.planNode", node));
-                for (int i = 0; i < steps.size(); i++) {
-                    out.println("    " + (i + 1) + ". " + steps.get(i));
-                }
-            });
+            printPlan(out, flow.planDescription());
         } catch (RuntimeException e) {
             out.println(I18n.t("web.plan.failed", PageFlow.rootMessage(e)));
         }
+    }
+
+    /** 每个节点将要执行的步骤（安装和卸载共用）。 */
+    public static void printPlan(java.io.PrintStream out, Map<String, List<String>> plan) {
+        out.println(I18n.t("headless.plan"));
+        plan.forEach((node, steps) -> {
+            out.println(I18n.t("headless.planNode", node));
+            for (int i = 0; i < steps.size(); i++) {
+                out.println("    " + (i + 1) + ". " + steps.get(i));
+            }
+        });
     }
 
     /** 不完整的响应文件中缺少的项（MISSING），供测试使用。 */

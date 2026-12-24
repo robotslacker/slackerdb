@@ -156,6 +156,9 @@ public final class Launcher {
         boolean multi = spec.getDeployment().isCluster() && spec.getDeployment().getNodes().size() > 1;
         RunReport report = runtime.engine().run(new UninstallAction(), spec,
                 RunOptions.builder().dryRun(dry).listener(new ConsoleListener(out, multi)).build());
+        if (dry && report.exitCode() == RunReport.OK) {
+            HeadlessRunner.printPlan(out, report.plan());
+        }
         int code = report.exitCode();
         return dry && code == RunReport.OK && !dryRun ? RunReport.NOT_STARTED : code;
     }

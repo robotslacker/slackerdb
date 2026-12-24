@@ -6,6 +6,7 @@ import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.slackerdb.installer.internal.target.ExecResult;
 import org.slackerdb.installer.internal.target.LocalTarget;
+import org.slackerdb.installer.internal.target.TargetException;
 import org.slackerdb.installer.internal.target.TextCodec;
 import org.slackerdb.installer.internal.target.WindowsPaths;
 
@@ -13,6 +14,7 @@ import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
@@ -21,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -144,5 +147,33 @@ class PlatformRobustnessTest {
         Files.copy(payload.resolve("linux-x64.tar.gz"), payload.resolve("runtime-linux-x64.tar.gz"));
         var store = new org.slackerdb.installer.internal.payload.PayloadStore(tmp.resolve("pkg"));
         assertEquals(List.of("linux-x64"), store.availablePlatforms(), "runtime-* 不是平台");
+    }
+
+    /** root 预先建好安装目录再授权给安装用户：内容能删，目录本身删不掉，不算失败。 */
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void deleteRecursiveKeepsAnEmptyDirectoryItMayNotRemove() throws Exception {
+        assumeTrue(!"root".equals(System.getProperty("user.name")));
+        Path parent = Files.createDirectories(tmp.resolve("opt"));
+        Path app = Files.createDirectories(parent.resolve("app/lib")).getParent();
+        Files.writeString(app.resolve("lib/a.jar"), "x");
+        Path locked = Files.createDirectories(app.resolve("locked"));
+        Files.writeString(locked.resolve("f"), "x");
+        var readOnly = PosixFilePermissions.fromString("r-xr-xr-x");
+        var writable = PosixFilePermissions.fromString("rwxr-xr-x");
+        Files.setPosixFilePermissions(parent, readOnly);
+        Files.setPosixFilePermissions(locked, readOnly);
+        try {
+            LocalTarget t = new LocalTarget();
+            // 里面还有删不掉的内容：仍然报错
+            assertThrows(TargetException.class, () -> t.deleteRecursive(app.toString()));
+            Files.setPosixFilePermissions(locked, writable);
+            t.deleteRecursive(app.toString());
+            try (var left = Files.list(app)) {
+                assertEquals(0, left.count());
+            }
+        } finally {
+            Files.setPosixFilePermissions(parent, writable);
+        }
     }
 }

@@ -14,6 +14,7 @@ import org.slackerdb.installer.internal.target.ExecResult;
 import org.slackerdb.installer.internal.target.LocalTarget;
 import org.slackerdb.installer.internal.target.PathKind;
 import org.slackerdb.installer.internal.target.Target;
+import org.slackerdb.installer.internal.target.TargetException;
 import org.slackerdb.installer.internal.target.TargetPaths;
 
 import java.nio.file.Path;
@@ -685,7 +686,13 @@ public final class Steps {
                 }
                 ctx.journal().deleteKeepingProtected(t, dir, line -> ctx.log().info(line));
                 if (t.exists(dir) && t.list(dir).isEmpty()) {
-                    t.delete(dir);
+                    try {
+                        t.delete(dir);
+                    } catch (TargetException e) {
+                        // 内容已经删完；目录本身由 root 预先建好（上级目录不可写）或是挂载点，留下空目录
+                        ctx.log().info(I18n.t("step.removeInstall.emptyKept"), dir);
+                        return;
+                    }
                 }
                 ctx.log().info(I18n.t("step.removeInstall.done"), dir);
             }

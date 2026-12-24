@@ -584,7 +584,16 @@ public class SshTarget extends AbstractTarget {
             psOrThrow(script, Duration.ofMinutes(10), I18n.t("ssh.delete", host, path));
             return;
         }
-        exec(List.of("rm", "-rf", "--", path), Duration.ofMinutes(10)).orThrow(I18n.t("ssh.delete", host, path));
+        ExecResult r = exec(List.of("rm", "-rf", "--", path), Duration.ofMinutes(10));
+        if (!r.ok() && !isEmptyDirectory(path)) {
+            r.orThrow(I18n.t("ssh.delete", host, path));
+        }
+    }
+
+    /** 内容已经删完、只剩目录本身：见 {@link Target#deleteRecursive}。 */
+    private boolean isEmptyDirectory(String path) {
+        return exec(List.of("sh", "-c", "[ -d \"$1\" ] && [ ! -L \"$1\" ] && c=$(ls -A -- \"$1\") && [ -z \"$c\" ]", "sh", path),
+                Duration.ofMinutes(1)).ok();
     }
 
     @Override

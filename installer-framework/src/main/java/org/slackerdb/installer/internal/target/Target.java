@@ -91,7 +91,12 @@ public interface Target extends AutoCloseable {
     /** 文件的 SHA-256（小写十六进制），用于校验上传结果。 */
     String sha256(String path);
 
-    /** 递归删除；拒绝删除根目录。数据红线由调用方（Journal）把关。 */
+    /**
+     * 递归删除；拒绝删除根目录。数据红线由调用方（Journal）把关。
+     *
+     * <p>内容已经全部删除、只有这个目录本身删不掉时（上级目录不可写，例如 root 预先建好 {@code /opt/产品} 再授权给
+     * 安装用户；或者它是挂载点）不算失败，留下空目录。
+     */
     void deleteRecursive(String path);
 
     void move(String from, String to);

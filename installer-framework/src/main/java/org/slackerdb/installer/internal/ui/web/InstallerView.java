@@ -10,6 +10,7 @@ import com.vaadin.flow.component.button.ButtonVariant;
 import com.vaadin.flow.component.checkbox.Checkbox;
 import com.vaadin.flow.component.dialog.Dialog;
 import com.vaadin.flow.component.grid.Grid;
+import com.vaadin.flow.component.grid.GridVariant;
 import com.vaadin.flow.component.html.Div;
 import com.vaadin.flow.component.html.H2;
 import com.vaadin.flow.component.html.H4;
@@ -991,12 +992,13 @@ public class InstallerView extends VerticalLayout implements HasDynamicTitle {
                 ? I18n.t("web.checks.passed", (warns > 0 ? I18n.t("web.checks.warnings", warns) : ""))
                 : I18n.t("web.checks.failed", errors)));
         Grid<CheckOutcome> grid = new Grid<>();
+        grid.addThemeVariants(GridVariant.LUMO_WRAP_CELL_CONTENT);   // 说明可能很长（如全部被占用的端口），不能截断
         boolean multi = r.nodes().size() > 1;
         if (multi) {
-            grid.addColumn(CheckOutcome::node).setHeader(I18n.t("page.nodes.title")).setAutoWidth(true);
+            grid.addColumn(CheckOutcome::node).setHeader(I18n.t("page.nodes.title")).setAutoWidth(true).setFlexGrow(0);
         }
-        grid.addColumn(CheckOutcome::description).setHeader(I18n.t("web.checks.item")).setAutoWidth(true);
-        grid.addColumn(CheckOutcome::statusLabel).setHeader(I18n.t("web.col.result")).setAutoWidth(true);
+        grid.addColumn(CheckOutcome::description).setHeader(I18n.t("web.checks.item")).setAutoWidth(true).setFlexGrow(0);
+        grid.addColumn(CheckOutcome::statusLabel).setHeader(I18n.t("web.col.result")).setAutoWidth(true).setFlexGrow(0);
         grid.addColumn(o -> o.result().actual()).setHeader(I18n.t("web.checks.actual")).setFlexGrow(1);
         grid.addColumn(o -> o.result().passed() || o.ignored() || o.result().hint() == null ? "" : o.result().hint())
                 .setHeader(I18n.t("web.checks.hint")).setFlexGrow(1);

@@ -536,7 +536,7 @@ public final class Engine {
         readServices(target, installDir).forEach(r -> all.add(r.name() + " " + r.managerId()));
         int before = all.size();
         all.addAll(journal.knownServices());
-        if (all.size() == before || !target.isDirectory(installDir)) {
+        if (all.size() == before || !hasContent(target, installDir)) {
             return;
         }
         try {
@@ -550,7 +550,7 @@ public final class Engine {
 
     private void writeDataPaths(Target target, String installDir, Journal journal, NodeLog log) {
         List<String> prot = journal.protectedPaths();
-        if (prot.isEmpty() || !target.isDirectory(installDir)) {
+        if (prot.isEmpty() || !hasContent(target, installDir)) {
             return;
         }
         Set<String> all = new LinkedHashSet<>(readDataPaths(target, installDir));
@@ -596,6 +596,11 @@ public final class Engine {
         } catch (RuntimeException e) {
             // 节点日志写不进去不影响结果，本机日志里已有全部内容
         }
+    }
+
+    /** 程序目录里还有内容。卸载后可能留下一个空目录（没有权限删除它本身），不能再往里写东西。 */
+    private static boolean hasContent(Target target, String installDir) {
+        return target.isDirectory(installDir) && !target.list(installDir).isEmpty();
     }
 
     private static void ensureDir(Target target, String dir) {

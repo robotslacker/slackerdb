@@ -55,7 +55,10 @@ public class FinishPage extends InstallerPage {
 
     @Override
     public void onEnter() {
-        setMessage(expand(isSucceeded() ? successMessage : failureMessage));
+        RunReport r = getReport();
+        // 校验或检查没有通过：什么都没有执行，不能说“已撤销”
+        boolean notStarted = r != null && r.exitCode() == RunReport.NOT_STARTED;
+        setMessage(notStarted ? I18n.t("page.finish.notStarted") : expand(isSucceeded() ? successMessage : failureMessage));
     }
 
     private String expand(String text) {

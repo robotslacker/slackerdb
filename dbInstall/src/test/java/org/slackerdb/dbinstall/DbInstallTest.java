@@ -331,6 +331,7 @@ class DbInstallTest {
         assertEquals(1, clash.exitCode());
         assertTrue(clash.output().contains("端口 18080（数据库 hr）已经用于Web 控制台")
                 && clash.output().contains("端口 14320（数据库 hr）已经用于数据库 sales"), clash.output());
+        assertTrue(clash.output().contains("没有做任何改动") && !clash.output().contains("已撤销"), clash.output());
         assertEquals(1, tester.run(INSTALL + "service:\n  start: maybe\n").exitCode());
     }
 

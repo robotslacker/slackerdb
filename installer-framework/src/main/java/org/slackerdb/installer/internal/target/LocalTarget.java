@@ -283,7 +283,22 @@ public class LocalTarget extends AbstractTarget {
         try {
             deleteTree(root);
         } catch (IOException | UncheckedIOException e) {
+            if (isEmptyDirectory(root)) {
+                return;
+            }
             throw new TargetException(I18n.t("target.deleteFailed", path, e.getMessage()), e);
+        }
+    }
+
+    /** 内容已经删完、只剩目录本身：见 {@link Target#deleteRecursive}。 */
+    private static boolean isEmptyDirectory(Path dir) {
+        if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) {
+            return false;
+        }
+        try (DirectoryStream<Path> ds = Files.newDirectoryStream(dir)) {
+            return !ds.iterator().hasNext();
+        } catch (IOException e) {
+            return false;
         }
     }
 

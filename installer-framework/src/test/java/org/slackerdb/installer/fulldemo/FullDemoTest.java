@@ -621,6 +621,23 @@ class FullDemoTest {
         assertTrue(Files.exists(t.root().resolve("data/keep.db")), "数据默认保留");
     }
 
+    /** 程序目录由 root 预先建好、上级目录不可写：删光内容，留下空目录，算成功；之后还能再装。 */
+    @Test
+    @org.junit.jupiter.api.condition.DisabledOnOs(org.junit.jupiter.api.condition.OS.WINDOWS)
+    void uninstallKeepsAnEmptyDirectoryItMayNotRemove() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeFalse("root".equals(System.getProperty("user.name")));
+        assertEquals(0, t.run(NO_SERVICE).exitCode());
+        java.io.File parent = t.root().toFile();
+        assertTrue(parent.setWritable(false));
+        try {
+            assertEquals(0, uninstall("--yes"));
+            assertEquals(0, t.root().resolve("demo").toFile().list().length);
+        } finally {
+            parent.setWritable(true);
+        }
+        assertEquals(0, t.run(NO_SERVICE).exitCode());
+    }
+
     @Test
     void uninstallRemovesDataOnlyWhenAsked() throws Exception {
         assertEquals(0, t.run(NO_SERVICE).exitCode());
@@ -633,7 +650,15 @@ class FullDemoTest {
     @Test
     void uninstallWithoutYesOnlyPrintsPlan() {
         assertEquals(0, t.run(NO_SERVICE).exitCode());
-        assertEquals(1, uninstall());
+        java.io.PrintStream console = System.out;
+        java.io.ByteArrayOutputStream shown = new java.io.ByteArrayOutputStream();
+        System.setOut(new java.io.PrintStream(shown, true, java.nio.charset.StandardCharsets.UTF_8));
+        try {
+            assertEquals(1, uninstall());
+        } finally {
+            System.setOut(console);
+        }
+        assertTrue(shown.toString(java.nio.charset.StandardCharsets.UTF_8).contains("删除程序目录"), shown::toString);
         assertTrue(Files.exists(t.root().resolve("demo/.installed")));
         assertEquals(0, uninstall("--dry-run"));
         assertTrue(Files.exists(t.root().resolve("demo/.installed")));

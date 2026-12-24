@@ -446,9 +446,12 @@ stop_if_missing
 
 # ---------------------------------------------------------------- payload
 export COPYFILE_DISABLE=1   # macOS tar 不要打入 ._ 文件
+# 也不要带扩展属性（com.apple.provenance 等），否则在 Linux 上解压时每个文件都有一条警告
+NO_XATTRS=""
+if tar --no-xattrs -cf /dev/null -C "$WORK" . 2>/dev/null; then NO_XATTRS="--no-xattrs"; fi
 if [ -n "$COMMON_DIR" ]; then
     # 不打入 "./" 条目：解压时它会改动安装目录本身的权限
-    (cd "$COMMON_DIR" && ls -A | tr '\n' '\0' | xargs -0 tar -czf "$STAGE/payload/common.tar.gz")
+    (cd "$COMMON_DIR" && ls -A | tr '\n' '\0' | xargs -0 tar $NO_XATTRS -czf "$STAGE/payload/common.tar.gz")
     info "payload/common.tar.gz" "payload/common.tar.gz"
 fi
 for p in "${TARGET_LIST[@]}"; do
@@ -457,7 +460,7 @@ for p in "${TARGET_LIST[@]}"; do
         case "$d" in jdk|winsw) copy_resource "$p" "$d" ;; esac
     done
     # shellcheck disable=SC2086
-    tar -czf "$STAGE/payload/$p.tar.gz" --exclude='*.placeholder' -C "$PAYLOAD_DIR/$p" $dirs
+    tar $NO_XATTRS -czf "$STAGE/payload/$p.tar.gz" --exclude='*.placeholder' -C "$PAYLOAD_DIR/$p" $dirs
     rm -rf "${PAYLOAD_DIR:?}/$p"
     info "payload/${p}.tar.gz（${dirs}）" "payload/${p}.tar.gz (${dirs})"
 done
@@ -519,6 +522,6 @@ if is_windows "$HOST"; then
     fi
     info "完成：$OUT/$PKG.zip" "done: $OUT/$PKG.zip"
 else
-    tar -czf "$OUT/$PKG.tar.gz" -C "$WORK" "$PKG"
+    tar $NO_XATTRS -czf "$OUT/$PKG.tar.gz" -C "$WORK" "$PKG"
     info "完成：$OUT/$PKG.tar.gz" "done: $OUT/$PKG.tar.gz"
 fi
