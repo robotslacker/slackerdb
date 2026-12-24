@@ -207,17 +207,37 @@
                                 <includes>
                                     <include>org.robotslacker:slackerdb-dbdriver</include>
                                     <include>com.ongres.scram:*</include>
+                                    <include>com.ongres.stringprep:*</include>
                                 </includes>
                             </artifactSet>
                             <filters>
-                                <!-- dbdriver 是 fat jar：只取驱动本身与 scram，SSPI（Windows 认证）在这里用不到 -->
+                                <!-- dbdriver 是 fat jar：只取驱动本身，scram 与 stringprep 从它们自己的 jar 取，否则同一批类打两遍；
+                                     SSPI（Windows 认证）在这里用不到 -->
                                 <filter>
                                     <artifact>org.robotslacker:slackerdb-dbdriver</artifact>
                                     <includes>
                                         <include>org/slackerdb/jdbc/**</include>
-                                        <include>com/ongres/**</include>
                                         <include>META-INF/services/java.sql.Driver</include>
                                     </includes>
+                                </filter>
+                                <!-- 清单用本模块的；许可证由下面的 AppendingTransformer 合并，内容相同的只留一份 -->
+                                <filter>
+                                    <artifact>com.ongres.*:*</artifact>
+                                    <excludes>
+                                        <exclude>META-INF/MANIFEST.MF</exclude>
+                                    </excludes>
+                                </filter>
+                                <filter>
+                                    <artifact>com.ongres.scram:scram-common</artifact>
+                                    <excludes>
+                                        <exclude>META-INF/LICENSE</exclude>
+                                    </excludes>
+                                </filter>
+                                <filter>
+                                    <artifact>com.ongres.stringprep:stringprep</artifact>
+                                    <excludes>
+                                        <exclude>META-INF/LICENSE</exclude>
+                                    </excludes>
                                 </filter>
                                 <filter>
                                     <artifact>*:*</artifact>
@@ -238,6 +258,9 @@
                             </relocations>
                             <transformers>
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
+                                <transformer implementation="org.apache.maven.plugins.shade.resource.AppendingTransformer">
+                                    <resource>META-INF/LICENSE</resource>
+                                </transformer>
                             </transformers>
                         </configuration>
                     </execution>
