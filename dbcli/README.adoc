@@ -1,4 +1,4 @@
-= dbcli User Manual (SlackerDB command line client)
+= dbcli User Manual: SlackerDB command line client
 :lang: en
 
 // This file mirrors dbcli/README-CN.adoc section by section: keep both in sync.
@@ -95,7 +95,7 @@ create or read history.
 | `--execute <script>` | run this script and exit; `--execute -` reads the script from stdin
 | `--logon <connect-string>` | connect before running the script (same shapes as `_connect`); the default comes from `SLACKERDB_LOGON`, the command line wins
 | `--var NAME=VALUE` | define a script variable, repeatable; used by `${name}`
-| `--onerror fail|continue` | error policy for the main script: `fail` stops at the first error with exit code 1; `continue` (default) only counts and leaves the exit code alone
+| `--onerror fail\|continue` | error policy for the main script: `fail` stops at the first error with exit code 1; `continue` (default) only counts and leaves the exit code alone
 | `--profile <script>` | run this script **before** the main script / console, repeatable, in the given order
 | `--silent` | completely silent: nothing on the terminal, only the exit code is left (log files are still written)
 | `--home_dir <dir>`, `--home-dir <dir>` | code directory (read-only); default: current directory; env `DBCLI_HOME`
@@ -324,7 +324,7 @@ _assert {% 3==3 %}                                // constant assertion
 | `API.HEADER.<name>` / `API.JSON.<path>` | response header / JSON scalar; array indexes as `[n]` or `.n` |
 |===
 
-Comparators: `=` (`==`), `<>` (`!=`), `>`, `>=`, `<`, `<=`, `CONTAINS`, `NOTCONTAINS`, `MATCHES` (whole-string
+Comparators: `=` (`==`), `<>` (`!=`), `>`, `>=`, `<`, `+<=+`, `CONTAINS`, `NOTCONTAINS`, `MATCHES` (whole-string
 regex), `EXISTS` (left side is not NULL; no right side). Two numbers compare numerically, otherwise as text
 (case-sensitive).
 
@@ -356,7 +356,7 @@ _compare RESET                   # back to the defaults, drop every rule
   `OUTPUT/<work file without extension>.suc`.
   Example: `_compare work.txt ref.txt` writes `work.dif`, or `work.suc` when they match.
 * `_set diff_report_html on` (default off) also writes a `.html` report when there are differences.
-* Line rules apply as soon as they are declared: `MASKLINE "<regex>" => "<replacement>"` replaces the matched
+* Line rules apply as soon as they are declared: `+MASKLINE "<regex>" => "<replacement>"+` replaces the matched
   text, `SKIPLINE "<regex>"` drops whole matching lines, `NOMASKLINE` / `NOSKIPLINE` remove a rule.
 
 === 7.5 `_set`
@@ -387,8 +387,8 @@ _set @name = RESULT.ROWS[0][0]  # take the value from the last SQL result (selec
 `echo`, `feedback`, `termout`, `autocommit` and `looptrace` default to `on`; `timing`, `time` and
 `diff_report_html` default to `off`; the switches only accept `on` / `off`.
 
-`_set @name = <selector>` takes the same selectors as `_assert` (`RESULT.*`, `RUN.*`, `JOB.*`, `VAR.*`,
-`ENV.*`, `API.*`) and reads them from the **last SQL result**; `=` is only a separator (`_set @x = 5` is
+`_set @name = <selector>` takes the same selectors as `_assert` (`+RESULT.*+`, `+RUN.*+`, `+JOB.*+`, `+VAR.*+`,
+`+ENV.*+`, `+API.*+`) and reads them from the **last SQL result**; `=` is only a separator (`_set @x = 5` is
 the same as `_set @x 5`). A NULL selector value or an out-of-range row/column is reported as one readable
 error and the variable is not assigned. Example:
 
@@ -638,7 +638,7 @@ _endloop
 === 7.13 `_api`
 
 `_api` is a small curl-like client: one HTTP request, status/body printed, and the result exposed as
-`API.*` runtime values.
+`+API.*+` runtime values.
 
 [source,sql]
 ----
@@ -712,7 +712,7 @@ echo off
 _start child.sql AAA 123        # inside the child ${ARGV1}=AAA, ${ARGV2}=123
 ----
 
-Sources and priority (first match wins): script variable `_set @name value` -> runtime `API.*` ->
+Sources and priority (first match wins): script variable `_set @name value` -> runtime `+API.*+` ->
 command line `--var NAME=VALUE` -> child-script arguments `${ARGV1}`, `${ARGV2}`, ... -> the same-named
 environment variable.
 
@@ -721,7 +721,7 @@ environment variable.
 * Defaults: `${name:-default}` uses `default` when the name is undefined **or empty** (same as the shell's
   `:-`); the default is plain text (no second substitution, no nested `${}`). Without a default the
   left-as-written rule above applies.
-* After `_api`, `API.*` (`API.STATUS`, `API.JSON.token`, ...) participates as runtime variables; a missing
+* After `_api`, `+API.*+` (`API.STATUS`, `API.JSON.token`, ...) participates as runtime variables; a missing
   `${API.*}` is reported as `Unknown API value [...]` instead of being left as written (with `:-default`
   the default is used).
 * Variable names are case-sensitive; substitution happens once (the result is not scanned again).

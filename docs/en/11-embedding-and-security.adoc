@@ -42,8 +42,8 @@ To use this feature, you need to:
 
 1. Install the DuckDB `httpfs` extension (matching the DuckDB version and platform) under `extension_dir`, or under `~/.duckdb/extensions` when `extension_dir` is empty.
    Without it an encrypted database can only be opened read-only; creating or writing one fails. The server does not download extensions; the dbInstall package already includes it.
-1. Set the parameter data_encrypt to true.
-1. Set the database key through any of the following three methods:
+2. Set the parameter data_encrypt to true.
+3. Set the database key through any of the following three methods:
      . Environment variable: SLACKERDB_<dbName>_KEY (where <dbName> is replaced with the name of your database instance).
      . Java property: Specify it when starting the program as -DSLACKERDB_<dbName>_KEY=....
      . After startup, specify it via the statement:  ALTER DATABASE <dbName> SET Encrypt Key <key>.

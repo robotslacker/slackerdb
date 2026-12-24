@@ -1,13 +1,13 @@
 == 简介
 
 SlackerDB 是一个基于 Java 的服务层，把 DuckDB 放到网络上。
-它能遵循 PostgreSQL 通讯协议，因此标准的 PostgreSQL JDBC驱动无需任何专用驱动即可连接；同时它让多个客户端能够共用同一份DuckDB 库 —— **这是单进程的 DuckDB 做不到的**。在此之上，它还提供了一条用于导入和导出数据的批量 COPY 通道，以及一层注册式 SQL， 把查询变成可缓存的 HTTP 端点，。
+它能遵循 PostgreSQL 通讯协议，因此标准的 PostgreSQL JDBC驱动无需任何专用驱动即可连接；同时它让多个客户端能够共用同一份DuckDB 库 —— **这是单进程的 DuckDB 做不到的**。在此之上，它还提供了一条用于导入和导出数据的批量 COPY 通道，以及一层注册式 SQL，把查询变成可缓存的 HTTP 端点。
 
 它既可以作为独立服务器（`dbserver`,`dbproxy`）运行，**也可以直接嵌入你的 Java 应用**。
 
 === 能力
 
-* *PostgreSQL 通讯协议* —— 标准 PostgreSQL 客户端开箱即连：JDBC、ODBC、libpq、psql、Python，
+* *PostgreSQL 通讯协议* —— 标准 PostgreSQL 客户端开箱即连：JDBC、ODBC、libpq、psql、Python。
 * *PostgreSQL 数据字典兼容* —— 对一些数据库连接工具需要访问的数据字典进行仿真处理。如 DBeaver，Postgres fdw，psql, 在这些工具下，你看到的SlackerDB和一个PG数据库没有两样。
 * *多会话访问* —— 一份 DuckDB 库同时服务多个并发客户端会话，具备连接池、会话级状态，SQL 在网络 I/O 线程之外执行。
 * *查询取消* —— 客户端取消与 `KILL SESSION` 能命中真正正在执行的那条语句。

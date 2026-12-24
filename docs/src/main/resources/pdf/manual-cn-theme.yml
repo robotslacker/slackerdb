@@ -1,0 +1,9 @@
+# 简体中文 PDF 主题：主手册与 dbcli 手册共用。版式和字体在 manual-theme.yml，这里只改对齐方式。
+extends: ./manual-theme.yml
+
+# 中文正文改用左对齐（ragged right）：默认主题是 base.text_align: justify，
+# 而中文行内几乎没有空格——两端对齐会把每一行的富余量全部塞进拉丁词两侧那几个空格里，
+# 渲染出「网络化的        DuckDB        ——        突破        DuckDB」这种大洞。
+# 英文 PDF 继续两端对齐。中文断行（含标点避头尾）由同目录的 cjk-line-breaks.rb 处理。
+base:
+  text_align: left

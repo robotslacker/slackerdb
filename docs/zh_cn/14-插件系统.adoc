@@ -31,7 +31,7 @@ SlackerDB 提供基于 PF4J 的插件框架，允许开发者扩展数据库服�
 
 以下步骤基于 `plugin‑example` 模块，演示如何编写一个 SlackerDB 插件。
 
-==== 1. 创建 Maven 项目
+==== 创建 Maven 项目
 
 插件项目需要依赖 `slackerdb‑plugin` 模块。在 `pom.xml` 中添加以下依赖：
 
@@ -47,7 +47,7 @@ SlackerDB 提供基于 PF4J 的插件框架，允许开发者扩展数据库服�
 
 还需要 PF4J 核心库（通常已经是 `slackerdb‑plugin` 的传递依赖）。
 
-==== 2. 实现插件主类
+==== 实现插件主类
 
 创建一个继承 `DBPlugin` 并实现必要生命周期方法的类。示例：
 
@@ -110,7 +110,7 @@ public class MyPlugin extends DBPlugin {
 }
 ----
 
-==== 3. 配置插件描述文件
+==== 配置插件描述文件
 
 在 `src/main/resources` 目录中创建 `plugin.properties` 文件，内容如下：
 
@@ -129,7 +129,7 @@ plugin.version=1.0.0
 plugin.requires=*
 ----
 
-==== 4. 构建插件
+==== 构建插件
 
 使用 Maven 打包插件：
 
@@ -140,11 +140,11 @@ mvn clean package
 
 生成的 JAR 文件（例如 `myplugin‑1.0.0.jar`）应包含插件类和 `plugin.properties` 文件。
 
-==== 5. 部署插件
+==== 部署插件
 
 将插件 JAR 文件放入 SlackerDB 服务器的插件目录（由服务器中的 `plugins_dir` 参数指定）。该参数默认为**空**，此时不会扫描任何插件目录；请显式配置它，并确保目录存在且服务器具有读权限。
 
-==== 6. 启动服务器
+==== 启动服务器
 
 启动 SlackerDB 服务器；只要正确配置了 `plugins_dir`，插件就会被自动加载并启动。用 `status` 命令或管理端口可以确认插件状态。检查服务器日志以确认插件加载成功：
 

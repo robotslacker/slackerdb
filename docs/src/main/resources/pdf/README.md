@@ -1,10 +1,19 @@
-# 中文 PDF 的字体与主题
+# PDF 手册的版式与字体
 
-本目录的东西只服务于 `docs/pom.xml` 里的中文 PDF 构建（`docs/zh_cn/index_cn.adoc` → `slackerdb-zh_cn.pdf`）。
+本目录的东西只服务于 `docs/pom.xml` 里的 PDF 构建：主手册（`slackerdb-zh_cn.pdf`、`slackerdb-en.pdf`）
+和 dbcli 手册（`README-CN.pdf`、`README.pdf`），四本共用同一套版式。生成命令：`mvn -Ppdf -pl docs package`。
+
+版式：A4、双面印刷（`media=prepress`），内侧 25mm、外侧 20mm；正文 9pt（小五）、代码 7.5pt、表格 8pt。
+封面、目录（罗马数字页码）、正文（从 1 开始）；页眉是手册名和当前章名，页脚是版本和页码，奇偶页左右镜像。
+主手册每章从右页开始，因此会有空白页；dbcli 手册篇幅短，不分章起页。
+封面的版本取自 `project.version`，日期取自构建日期。
 
 | 文件 | 用途 |
 |---|---|
-| `README-CN-theme.yml` | 中文 PDF 主题：在 `default-with-font-fallbacks` 基础上把 Noto Sans SC 放进回退字体链 |
+| `manual-theme.yml` | 共用版式与字体：改字号、边距、页眉页脚、封面都在这里 |
+| `manual-cn-theme.yml` | 中文手册：在上面的基础上改为左对齐 |
+| `cjk-line-breaks.rb` | 中文断行规则：标点避头尾，中英文之间可断行 |
+| `blank-pages.rb` | 空白页不印页眉页脚 |
 | `NotoSansSC-Regular.ttf` | 静态（非可变）TrueType 字体，覆盖全部简体汉字 |
 | `LICENSE-Noto-CJK.txt` | 字体许可证（SIL Open Font License 1.1） |
 
@@ -61,8 +70,7 @@ base:
   text_align: left
 ```
 
-英文 PDF（`docs/en/index.adoc`）继续用默认主题的 justify，不受影响——`docs/pom.xml` 里两个
-asciidoctor 执行各自指定主题，EN 那份没有 `<pdf-theme>`。
+英文 PDF 用 `manual-theme.yml`，保持两端对齐。
 
 需要换字体（例如换更小的子集、或补一份 Bold）时，重复上面这一步，然后把新文件放进本目录并改
-`README-CN-theme.yml` 里的文件名即可。
+`manual-theme.yml` 里的文件名即可。

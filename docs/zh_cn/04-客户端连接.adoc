@@ -45,7 +45,7 @@ conn.setAutoCommit(false);
 
 以下示例使用发行包自带的 SlackerDB JDBC 驱动（`org.slackerdb.jdbc.Driver`）。
 如果使用标准 PostgreSQL JDBC 驱动，只需把 URL 改成 `jdbc:postgresql://...`，并把
-`CopyManager` / `BaseConnection` 的包名从 `org.slackerdb.jdbc.*` 换成 `org.postgresql.*`。
+`CopyManager` / `BaseConnection` 的包名从 `+org.slackerdb.jdbc.*+` 换成 `+org.postgresql.*+`。
 
 ===== 连接、建表、插入、查询
 
@@ -206,6 +206,111 @@ for row in cur.execute("SELECT id, name FROM odbc_demo WHERE id >= ? ORDER BY id
 print([c.column_name for c in cur.columns(table="odbc_demo")])
 conn.close()
 ----
+
+C 程序，直接调用 unixODBC 的 API。保存为 `odbc_demo.c`：
+
+[source,c]
+----
+#include <stdio.h>
+#include <stdlib.h>
+#include <sql.h>
+#include <sqlext.h>
+
+/* 出错时打印 SQLSTATE 和错误信息，然后退出 */
+static void check(SQLRETURN rc, SQLSMALLINT type, SQLHANDLE handle, const char *what)
+{
+    SQLCHAR state[6], message[512];
+    if (SQL_SUCCEEDED(rc) || rc == SQL_NO_DATA)
+        return;
+    fprintf(stderr, "%s failed\n", what);
+    for (SQLSMALLINT i = 1;
+         SQL_SUCCEEDED(SQLGetDiagRec(type, handle, i, state, NULL,
+                                     message, sizeof(message), NULL)); i++)
+        fprintf(stderr, "[%s] %s\n", state, message);
+    exit(1);
+}
+
+int main(void)
+{
+    SQLHENV env;
+    SQLHDBC dbc;
+    SQLHSTMT stmt;
+    SQLINTEGER id;
+    SQLCHAR name[64];
+    SQLLEN name_len;
+    const char *names[] = {"apple", "pear", NULL};
+
+    /* 连接，并改为手动提交 */
+    SQLAllocHandle(SQL_HANDLE_ENV, SQL_NULL_HANDLE, &env);
+    SQLSetEnvAttr(env, SQL_ATTR_ODBC_VERSION, (SQLPOINTER) SQL_OV_ODBC3, 0);
+    SQLAllocHandle(SQL_HANDLE_DBC, env, &dbc);
+    check(SQLDriverConnect(dbc, NULL, (SQLCHAR *) "DSN=slackerdb", SQL_NTS,
+                           NULL, 0, NULL, SQL_DRIVER_NOPROMPT),
+          SQL_HANDLE_DBC, dbc, "connect");
+    check(SQLSetConnectAttr(dbc, SQL_ATTR_AUTOCOMMIT,
+                            (SQLPOINTER) SQL_AUTOCOMMIT_OFF, 0),
+          SQL_HANDLE_DBC, dbc, "autocommit off");
+    SQLAllocHandle(SQL_HANDLE_STMT, dbc, &stmt);
+
+    check(SQLExecDirect(stmt, (SQLCHAR *) "CREATE OR REPLACE TABLE odbc_c_demo "
+                        "(id INTEGER, name VARCHAR)", SQL_NTS),
+          SQL_HANDLE_STMT, stmt, "create table");
+
+    /* 带参数写入三行，最后一行的 name 为 NULL */
+    check(SQLPrepare(stmt, (SQLCHAR *) "INSERT INTO odbc_c_demo VALUES (?, ?)",
+                     SQL_NTS),
+          SQL_HANDLE_STMT, stmt, "prepare");
+    for (id = 1; id <= 3; id++) {
+        const char *value = names[id - 1];
+        name_len = value ? SQL_NTS : SQL_NULL_DATA;
+        SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER,
+                         0, 0, &id, 0, NULL);
+        SQLBindParameter(stmt, 2, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_VARCHAR,
+                         64, 0, (SQLPOINTER) value, 0, &name_len);
+        check(SQLExecute(stmt), SQL_HANDLE_STMT, stmt, "insert");
+    }
+    check(SQLEndTran(SQL_HANDLE_DBC, dbc, SQL_COMMIT), SQL_HANDLE_DBC, dbc, "commit");
+    SQLFreeStmt(stmt, SQL_RESET_PARAMS);
+
+    /* 查询并逐行读取 */
+    check(SQLExecDirect(stmt, (SQLCHAR *) "SELECT id, name FROM odbc_c_demo "
+                        "ORDER BY id", SQL_NTS),
+          SQL_HANDLE_STMT, stmt, "select");
+    SQLBindCol(stmt, 1, SQL_C_SLONG, &id, 0, NULL);
+    SQLBindCol(stmt, 2, SQL_C_CHAR, name, sizeof(name), &name_len);
+    for (;;) {
+        SQLRETURN rc = SQLFetch(stmt);
+        check(rc, SQL_HANDLE_STMT, stmt, "fetch");
+        if (rc == SQL_NO_DATA)
+            break;
+        printf("%d %s\n", (int) id,
+               name_len == SQL_NULL_DATA ? "NULL" : (char *) name);
+    }
+
+    SQLFreeHandle(SQL_HANDLE_STMT, stmt);
+    SQLEndTran(SQL_HANDLE_DBC, dbc, SQL_COMMIT);
+    SQLDisconnect(dbc);
+    SQLFreeHandle(SQL_HANDLE_DBC, dbc);
+    SQLFreeHandle(SQL_HANDLE_ENV, env);
+    return 0;
+}
+----
+
+编译并运行。编译需要 unixODBC 的开发文件，Debian / Ubuntu 上执行 `apt install unixodbc-dev`；macOS 上编译时再加 `-I/opt/homebrew/include -L/opt/homebrew/lib`。
+
+[source,bash]
+----
+cc odbc_demo.c -o odbc_demo -lodbc
+./odbc_demo
+----
+
+输出：
+
+....
+1 apple
+2 pear
+3 NULL
+....
 
 ==== 大结果集
 

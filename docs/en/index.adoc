@@ -1,5 +1,4 @@
-= SlackerDB (DuckDB PostgreSQL Proxy)
-
+= SlackerDB User Manual: DuckDB PostgreSQL Proxy
 :doctype: book
 :lang: en
 :toc:
@@ -7,10 +6,7 @@
 :sectnums:
 :icons: font
 
-.RobotSlacker
-image::../images/robotslacker.jpg[RobotSlacker,220]
-
-This manual is built from the chapter files in ``docs/en``. The PDF is generated from this index with ``mvn -Ppdf -pl docs package``.
+// The chapter files are in docs/en. Build the PDF with mvn -Ppdf -pl docs package; the layout is in docs/src/main/resources/pdf.
 
 include::00-introduction.adoc[]
 

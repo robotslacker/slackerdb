@@ -1,4 +1,4 @@
-= dbcli 用户手册（SlackerDB 命令行客户端）
+= dbcli 用户手册: SlackerDB 命令行客户端
 :lang: zh-CN
 
 
@@ -85,7 +85,7 @@ dbcli>
 | `--execute <脚本>` | 执行该脚本后退出；`--execute -` 表示从 stdin 读脚本
 | `--logon <连接串>` | 跑脚本前先连接（写法同 `_connect`）；默认取环境变量 `SLACKERDB_LOGON`，命令行优先
 | `--var NAME=VALUE` | 定义脚本变量，可重复；供 `${名字}` 取值
-| `--onerror fail|continue` | 主脚本错误策略：`fail` 首个错误立即以 1 结束；`continue`（默认）只计数、不改退出码
+| `--onerror fail\|continue` | 主脚本错误策略：`fail` 首个错误立即以 1 结束；`continue`（默认）只计数、不改退出码
 | `--profile <脚本>` | 在主脚本/控制台**之前**执行该脚本，可重复，按给定顺序
 | `--silent` | 完全静默：终端上什么都不打印，只留退出码（日志等文件产物照常写）
 | `--home_dir <目录>`、`--home-dir <目录>` | 代码目录（只读）；默认当前目录；环境变量 `DBCLI_HOME`
@@ -301,7 +301,7 @@ _assert {% 3==3 %}                                // 常量断言
 | `API.HEADER.<头名>` / `API.JSON.<路径>` | 响应头 / JSON 标量；数组下标可用 `[n]` 或 `.n` |
 |===
 
-比较符：`=`（`==`）、`<>`（`!=`）、`>`、`>=`、`<`、`<=`、`CONTAINS`、`NOTCONTAINS`、`MATCHES`（整串正则）、
+比较符：`=`（`==`）、`<>`（`!=`）、`>`、`>=`、`<`、`+<=+`、`CONTAINS`、`NOTCONTAINS`、`MATCHES`（整串正则）、
 `EXISTS`（左值非 NULL 即成立，不写右值）。两侧都是数字时按数值比，否则按文本比（区分大小写）。
 
 与 `TRUE`/`FALSE` 比较时，值按"人写的布尔"解释：`Y`、`1`、`yes`、`on`、`t` 为真，
@@ -330,7 +330,7 @@ _compare RESET                   # 回到默认值并清空全部规则
 * 有差异写 `OUTPUT/<目标文件去扩展名>.dif`，一致则写 `OUTPUT/<目标文件去扩展名>.suc`。
   例：`_compare work.txt ref.txt` → `work.dif`，或（一致时）`work.suc`。
 * `_set diff_report_html on`（默认 off）时，有差异会另外写一份 `.html`。
-* 行规则声明即生效：`MASKLINE "<正则>" => "<替换>"` 替换命中内容，`SKIPLINE "<正则>"` 丢弃整行匹配的行，
+* 行规则声明即生效：`+MASKLINE "<正则>" => "<替换>"+` 替换命中内容，`SKIPLINE "<正则>"` 丢弃整行匹配的行，
   `NOMASKLINE` / `NOSKIPLINE` 按模式移除。
 
 === 7.5 `_set`
@@ -361,8 +361,8 @@ _set @name = RESULT.ROWS[0][0]  # 从上一条 SQL 的结果取值（取值器�
 `echo`、`feedback`、`termout`、`autocommit`、`looptrace` 默认 `on`，`timing`、`time`、`diff_report_html` 默认 `off`；
 开关只接受 `on` / `off`。
 
-`_set @name = <取值器>` 的取值器与 `_assert` 完全相同（`RESULT.*` / `RUN.*` / `JOB.*` / `VAR.*` /
-`ENV.*` / `API.*`），值来自**最近一条 SQL 的结果**；`=` 只是分隔符（`_set @x = 5` 与 `_set @x 5`
+`_set @name = <取值器>` 的取值器与 `_assert` 完全相同（`+RESULT.*+` / `+RUN.*+` / `+JOB.*+` / `+VAR.*+` /
+`+ENV.*+` / `+API.*+`），值来自**最近一条 SQL 的结果**；`=` 只是分隔符（`_set @x = 5` 与 `_set @x 5`
 等价）。取值器求值为 NULL、或行/列下标越界时，按一条可读错误处理，且不写入变量。例：
 
 [source,sql]
@@ -582,7 +582,7 @@ _endloop
 
 === 7.13 `_api`
 
-`_api` 是简化版 curl：发一次 HTTP 请求，打印状态与响应体，并把结果放进 `API.*` 运行时变量。
+`_api` 是简化版 curl：发一次 HTTP 请求，打印状态与响应体，并把结果放进 `+API.*+` 运行时变量。
 
 [source,sql]
 ----
@@ -634,7 +634,7 @@ _assert {% API.STATUS = 200 %}
 * 默认先打印 `HTTP <状态码>`，再把响应体按文本逐行作为数据输出；非预期状态会打印
   `HTTP <状态码> (unexpected status).` 并计一次错误。`_set feedback off` 可只留响应体。
 * 非预期状态、传输失败、超时、重定向循环都只计一次脚本错误；退出码仍按 §9.3。
-* `API.*` 取值：`API.STATUS`、`API.OK`、`API.BODY`、`API.ERROR`、`API.HEADER.<头名>`、
+* `+API.*+` 取值：`API.STATUS`、`API.OK`、`API.BODY`、`API.ERROR`、`API.HEADER.<头名>`、
   `API.JSON.<路径>`。JSON 数组下标写成 `items[0].id` 或 `items.0.id`。
 * `${API.*}` 未命中会报 `Unknown API value [...]`，不会把占位符原样发出去。
 * 默认跟随 3xx（JDK `Redirect.NORMAL`）；`follow=false` 时 3xx 原样返回，可用
@@ -653,13 +653,13 @@ echo off
 _start child.sql AAA 123        # 子脚本里 ${ARGV1}=AAA、${ARGV2}=123
 ----
 
-来源与优先级（先命中先用）：脚本变量 `_set @名字 值` → 运行时 `API.*` → 命令行 `--var NAME=VALUE` →
+来源与优先级（先命中先用）：脚本变量 `_set @名字 值` → 运行时 `+API.*+` → 命令行 `--var NAME=VALUE` →
 子脚本参数 `${ARGV1}`、`${ARGV2}`… → 同名环境变量。
 
 * 已定义的名字不会再看环境变量；未定义且没有同名环境变量时**原样保留**（不会变成空串）。
 * 默认值：`${名字:-默认值}` 在名字未定义**或值为空串**时取默认值（与 shell 的 `:-` 一致）；
   默认值是普通文本，不做二次替换、不能嵌套 `${}`。没有默认值时保持上面的"原样保留"语义。
-* `_api` 完成后，`API.*`（`API.STATUS`、`API.JSON.token` 等）作为运行时变量参与替换；
+* `_api` 完成后，`+API.*+`（`API.STATUS`、`API.JSON.token` 等）作为运行时变量参与替换；
   未命中的 `${API.*}` 会报 `Unknown API value [...]`，不会原样保留（写了 `:-默认值` 则用默认值）。
 * 变量名区分大小写；替换是单遍的（替换结果不会再次扫描）。
 * 要让 `${...}` 原样出现，用反斜杠转义：`\${名字}`。

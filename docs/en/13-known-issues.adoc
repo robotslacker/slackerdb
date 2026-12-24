@@ -1,11 +1,11 @@
 == Known Issues
 
-=== 1. User and password authorization
+=== User and password authorization
 
 **We do not support user password authentication; these two options are kept only for compatibility.** +
 You can fill in anything; they have no effect.
 
-=== 2. Limited support for duckdb datatype
+=== Limited support for duckdb datatype
 
 Only some DuckDB data types are supported, mainly simple types such as int, number, double, varchar, … Complex types are either still under development or cannot be represented in the PG protocol (blob, list, map…); they are rejected with an explicit error rather than silently converted.
 
@@ -15,7 +15,7 @@ Upstream blockers as of `duckdb_jdbc` 2.0.1.0 (DuckDB is expected to be upgraded
 * `COPY ... FROM STDIN` into `BIT`, `INTERVAL`, `TIME_NS`, or `VARIANT`: same missing appender type, so they are rejected too.
 * `COPY ... TO STDOUT (FORMAT binary)` for `INTERVAL`, `BIT`, `TIME_NS`, `BIGNUM`, `VARIANT`, and nested `LIST`/`ARRAY`/`STRUCT`/`MAP`/`UNION`: these have no PostgreSQL binary representation in the encoder, so the statement is rejected with `0A000` before any data is sent. Use CSV or text format for such queries.
 
-=== 3. PostgreSQL protocol coverage
+=== PostgreSQL protocol coverage
 
 For using SlackerDB through `postgres_fdw`, including different results and limits, see <<postgres-fdw>>.
 

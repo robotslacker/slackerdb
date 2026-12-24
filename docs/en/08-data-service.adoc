@@ -502,7 +502,7 @@ It is evaluated in memory on the server after the SQL has run and before the res
 written: **it never rewrites the SQL and never causes another database query**. Supported
 clauses are similar to SQL:
 
-* comparisons: `=`, `!=` (`<>`), `>`, `>=`, `<`, `<=`
+* comparisons: `=`, `!=` (`<>`), `>`, `>=`, `<`, `+<=+`
 * sets: `IN`, `NOT IN`
 * patterns: `LIKE`, `NOT LIKE` (`%` any length, `_` one character, optional `ESCAPE`)
 * logic: `AND`, `OR`, `NOT`, parentheses

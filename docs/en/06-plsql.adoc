@@ -5,7 +5,7 @@ cursors, fetch into variables and handle exceptions — all on top of DuckDB.
 
 === Running a block
 
-Wrap the block in `DO $$ ... $$` (PostgreSQL style) and send it like any other statement:
+Wrap the block in `DO &#36;&#36; ... &#36;&#36;` (PostgreSQL style) and send it like any other statement:
 
 [source,sql]
 ----
@@ -43,7 +43,7 @@ END;
 $$;
 ----
 
-Supported wrappers: `DO $$ ... $$`, `DO $tag$ ... $tag$`, bare `$$ ... $$`, and unwrapped
+Supported wrappers: `DO &#36;&#36; ... &#36;&#36;`, `DO $tag$ ... $tag$`, bare `&#36;&#36; ... &#36;&#36;`, and unwrapped
 `DECLARE ... BEGIN ... END;` scripts (the latter needs a client that does not split statements —
 see *Client notes* below). One query string may contain several statements; they run in order.
 
@@ -236,16 +236,16 @@ when there is no `USING` clause).
 === Client notes
 
 A PL/SQL block must reach the server **unsplit**. SlackerDB's own JDBC driver splits statements on
-top-level semicolons in the extended protocol; it understands dollar quoting, so `DO $$ ... $$` is
+top-level semicolons in the extended protocol; it understands dollar quoting, so `DO &#36;&#36; ... &#36;&#36;` is
 sent as one statement while an unwrapped `DECLARE ... END;` block is not.
 
 [cols=",",options="header",]
 |===
 |Block form |Extended protocol (default) |Simple query protocol (`preferQueryMode=simple`, psql)
 
-|`DO $$ ... $$` |OK |OK
-|bare `$$ ... $$` |OK |OK
-|unwrapped `DECLARE ... END;` |split by the driver — use `DO $$` instead |OK
+|`DO &#36;&#36; ... &#36;&#36;` |OK |OK
+|bare `&#36;&#36; ... &#36;&#36;` |OK |OK
+|unwrapped `DECLARE ... END;` |split by the driver — use `DO &#36;&#36;` instead |OK
 |===
 
 === Types and implicit conversion
@@ -300,8 +300,8 @@ END LOOP outer_loop;
 
 === Expression semantics
 
-* Precedence, high to low: `**` → unary `-` / `NOT` → `* / %` → `+ -` → `||` → comparisons
-  (`= <> < <= > >=`, `IS [NOT] NULL`, `LIKE`, `IN`, `BETWEEN`) → `AND` → `OR`.
+* Precedence, high to low: `+**+` → unary `-` / `NOT` → `+* / %+` → `+ -` → `||` → comparisons
+  (`= <> < &lt;&#61; > >=`, `IS [NOT] NULL`, `LIKE`, `IN`, `BETWEEN`) → `AND` → `OR`.
 * `NULL` in a condition counts as false; `AND`/`OR` short-circuit, so `false AND (1/0 = 1)` is fine.
 * `||` is **string concatenation** (SQL semantics) — write `OR` for logical or.
 * Every variable value is passed as a bind parameter; values are never spliced into SQL text.
@@ -342,9 +342,9 @@ path); `CLOSE` followed by `OPEN` is allowed and resets `%ROWCOUNT`.
 
 === Statement routing
 
-* Wrappers: `DO $$ … $$`, `DO $tag$ … $tag$`, bare `$$ … $$`, or an unwrapped `DECLARE … END;` script.
+* Wrappers: `DO &#36;&#36; … &#36;&#36;`, `DO $tag$ … $tag$`, bare `&#36;&#36; … &#36;&#36;`, or an unwrapped `DECLARE … END;` script.
 * Dollar quoting follows PostgreSQL: there are no escapes inside, the matching tag ends the string —
-  use another tag (`$body$ … $body$`) when the body itself must contain `$$`.
+  use another tag (`$body$ … $body$`) when the body itself must contain `&#36;&#36;`.
 * In the simple query protocol one query string may contain several statements separated by
   semicolons; they run in order and each returns its own `CommandComplete` (and result set).
 * A PL/SQL block itself returns no rows: `CommandComplete` reports `DO`. Use `DESCRIBE`-visible

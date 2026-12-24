@@ -130,8 +130,8 @@ SELECT * FROM "__dbflink"."ckpt_quickstart_events" ORDER BY committed_at;
 [[flink-how-it-works]]
 === 工作方式
 
-. 每个写入子任务把数据攒批，用 `COPY ... FROM STDIN (FORMAT binary)` 写进自己的暂存表 `__dbflink.stg_<sink.id>__c<n>__s<子任务>__<随机串>`。暂存表对查询目标表的用户不可见。
-. checkpoint 完成后，**一个**提交者用一个事务把这个 checkpoint 所有子任务的暂存表并入目标表，在状态表 `__dbflink.ckpt_<sink.id>` 里记下这些暂存表，再删掉它们。
+. 每个写入子任务把数据攒批，用 `COPY ... FROM STDIN (FORMAT binary)` 写进自己的暂存表 `+__dbflink.stg_<sink.id>__c<n>__s<子任务>__<随机串>+`。暂存表对查询目标表的用户不可见。
+. checkpoint 完成后，**一个**提交者用一个事务把这个 checkpoint 所有子任务的暂存表并入目标表，在状态表 `+__dbflink.ckpt_<sink.id>+` 里记下这些暂存表，再删掉它们。
 . 提交前先查状态表：已经记录过的暂存表直接跳过。因此故障恢复后重放、或者 COMMIT 已执行但结果没返回，都不会重复写入。
 . 并入时核对行数：读回的行数必须等于写入子任务记下的行数（追加看每条 `INSERT` 的影响行数，upsert 统计暂存表行数）。不一致就回滚并让作业失败，不会把缺行的 checkpoint 记成已提交。
 . DuckLake 上，sink 首次连接时把暂存 schema 的数据内联关掉（`data_inlining_row_limit = 0`，只作用于这个 schema），小批量也写成 Parquet 文件。暂存表只活一个 checkpoint，内联没有好处，还曾在集群测试中读不出来（见 <<flink-troubleshooting>>）。
@@ -555,7 +555,7 @@ INSERT INTO ods_orders SELECT * FROM orders_cdc;
 SELECT 'DROP TABLE "__dbflink"."' || table_name || '";' FROM information_schema.tables
  WHERE table_schema = '__dbflink' AND starts_with(table_name, 'stg_ods_events__');
 ----
-* **状态表**：`__dbflink.ckpt_<sink.id>` 只保留 `sink.state.retention`（默认 7 天）内的记录，自动清理。这个 sink.id 不再使用时，可以手工删除它。
+* **状态表**：`+__dbflink.ckpt_<sink.id>+` 只保留 `sink.state.retention`（默认 7 天）内的记录，自动清理。这个 sink.id 不再使用时，可以手工删除它。
 
 [[flink-monitoring]]
 === 监控
@@ -641,7 +641,7 @@ SELECT count(*) FROM information_schema.tables WHERE table_schema = '__dbflink' 
 | `dbflink-sinker cannot write Flink type ...` | Flink 列的类型不支持，在 Flink 里转换后再写
 | `The sink's primary key ... differs from the primary key ...` | 单机目标表的主键与 Flink 声明的不一致，改成一致（SQLSTATE `42P10`）
 | `columns are required with a primary key` | DataStream 声明主键时必须写 `columns(...)`
-| `names starting with __dbflink_ are reserved` | 列名不能以 `__dbflink_` 开头
+| `+names starting with __dbflink_ are reserved+` | 列名不能以 `+__dbflink_+` 开头
 | 规划时报 sink 不支持更新（`doesn't support consuming update ... changes`） | 查询会产生更新，但 Flink 表没有声明主键，见 <<flink-upsert>>
 |===
 

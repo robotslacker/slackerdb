@@ -1,11 +1,11 @@
 == 已知问题
 
-=== 1. 用户与密码授权
+=== 用户与密码授权
 
 **我们不支持用户密码认证，保留这两个选项只是为了兼容性。** +
 你可以随意填写任何内容，它没有任何实际作用。
 
-=== 2. 对 DuckDB 数据类型支持有限
+=== 对 DuckDB 数据类型支持有限
 
 仅支持部分 DuckDB 数据类型，主要是简单类型，例如 int、number、double、varchar…… 复杂类型要么仍在 开发中，要么无法在 PG 协议中表示（blob、list、map……），它们会以显式错误被拒绝，而不是被静默转换。
 
@@ -15,7 +15,7 @@
 * `COPY ... FROM STDIN` 写入 `BIT`、`INTERVAL`、`TIME_NS`、`VARIANT`：同样缺少 appender 类型，只能拒绝。
 * `COPY ... TO STDOUT (FORMAT binary)` 导出 `INTERVAL`、`BIT`、`TIME_NS`、`BIGNUM`、`VARIANT`，以及嵌套的 `LIST`/`ARRAY`/`STRUCT`/`MAP`/`UNION`：这些类型在编码器里没有 PostgreSQL 的二进制表示，会在发出任何数据之前以 `0A000` 拒绝；这类查询请改用 CSV 或 text 格式。
 
-=== 3. PostgreSQL 协议的支持范围
+=== PostgreSQL 协议的支持范围
 
 通过 `postgres_fdw` 使用 SlackerDB 的支持情况、结果差异和限制，见 <<postgres-fdw>>。
 

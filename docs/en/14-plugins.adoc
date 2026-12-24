@@ -31,7 +31,7 @@ Plugins can access the following resources:
 
 The following steps are based on the `plugin‑example` module and demonstrate how to write a SlackerDB plugin.
 
-==== 1. Create a Maven Project
+==== Create a Maven Project
 
 The plugin project needs to depend on the `slackerdb‑plugin` module. Add the following dependency to your `pom.xml`:
 
@@ -47,7 +47,7 @@ The plugin project needs to depend on the `slackerdb‑plugin` module. Add the f
 
 The PF4J core library is also required (usually already a transitive dependency of `slackerdb‑plugin`).
 
-==== 2. Implement the Plugin Main Class
+==== Implement the Plugin Main Class
 
 Create a class that extends `DBPlugin` and implements the necessary lifecycle methods. Example:
 
@@ -110,7 +110,7 @@ public class MyPlugin extends DBPlugin {
 }
 ----
 
-==== 3. Configure the Plugin Descriptor File
+==== Configure the Plugin Descriptor File
 
 Create a `plugin.properties` file in the `src/main/resources` directory with the following content:
 
@@ -129,7 +129,7 @@ plugin.version=1.0.0
 plugin.requires=*
 ----
 
-==== 4. Build the Plugin
+==== Build the Plugin
 
 Package the plugin with Maven:
 
@@ -140,11 +140,11 @@ mvn clean package
 
 The resulting JAR file (e.g., `myplugin‑1.0.0.jar`) should contain the plugin class and the `plugin.properties` file.
 
-==== 5. Deploy the Plugin
+==== Deploy the Plugin
 
 Place the plugin JAR file into the SlackerDB server's plugin directory (specified by the server's `plugins_dir` parameter). The default is **empty**, so no plugin directory is scanned; configure it explicitly and make sure the directory exists and the server can read it.
 
-==== 6. Start the Server
+==== Start the Server
 
 Start the SlackerDB server; the plugin will be loaded and started automatically. Check the server logs to confirm successful plugin loading:
 

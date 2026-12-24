@@ -26,6 +26,10 @@
     -->
     <properties>
         <asciidoctor.skip>true</asciidoctor.skip>
+        <pdf.dir>${project.basedir}/src/main/resources/pdf</pdf.dir>
+        <!-- 封面上的日期 -->
+        <maven.build.timestamp.format>yyyy-MM-dd</maven.build.timestamp.format>
+        <pdf.date>${maven.build.timestamp}</pdf.date>
     </properties>
 
     <build>
@@ -78,6 +82,27 @@
                     <sourceDirectory>${project.basedir}</sourceDirectory>
                     <outputDirectory>${project.build.directory}/generated-docs</outputDirectory>
                     <backend>pdf</backend>
+                    <requires>
+                        <require>${pdf.dir}/cjk-line-breaks.rb</require>
+                        <require>${pdf.dir}/blank-pages.rb</require>
+                    </requires>
+                    <!--
+                        四本手册共用的版式属性；各 execution 只补充自己的部分（Maven 会合并）。
+                        prepress：双面印刷，奇偶页边距镜像；book 类型的主手册每章从右页（奇数页）开始。
+                    -->
+                    <attributes>
+                        <pdf-theme>${pdf.dir}/manual-theme.yml</pdf-theme>
+                        <media>prepress</media>
+                        <author>RobotSlacker</author>
+                        <revnumber>${project.version}</revnumber>
+                        <revdate>${pdf.date}</revdate>
+                        <icons>font</icons>
+                        <toc>auto</toc>
+                        <chapter-signifier></chapter-signifier>
+                        <autofit-option></autofit-option>
+                        <!-- 压缩页面内容，文件约减小一半 -->
+                        <compress></compress>
+                    </attributes>
                     <!--
                         只复制主手册的 adoc 与图片到输出目录。
                         如不限定 resources，插件会把整个 sourceDirectory 复制进
@@ -112,15 +137,12 @@
                             <sourceDirectory>${project.basedir}/en</sourceDirectory>
                             <sourceDocumentName>index.adoc</sourceDocumentName>
                             <outputFile>${project.build.directory}/generated-docs/slackerdb-en.pdf</outputFile>
-                            <attributes>
-                                <icons>font</icons>
-                            </attributes>
                         </configuration>
                     </execution>
                     <!--
                         中文主手册：docs/zh_cn/index_cn.adoc -> slackerdb-zh_cn.pdf
                         中文必须换用带 CJK 回退字体的主题，否则简体字会整片缺字——
-                        原因与字体来源见 src/main/resources/pdf/README-CN-theme.yml 的注释。
+                        原因与字体来源见 src/main/resources/pdf/manual-cn-theme.yml 的注释。
                     -->
                     <execution>
                         <id>generate-pdf-documentation-zh_cn</id>
@@ -133,8 +155,17 @@
                             <sourceDocumentName>index_cn.adoc</sourceDocumentName>
                             <outputFile>${project.build.directory}/generated-docs/slackerdb-zh_cn.pdf</outputFile>
                             <attributes>
-                                <icons>font</icons>
-                                <pdf-theme>${project.basedir}/src/main/resources/pdf/README-CN-theme.yml</pdf-theme>
+                                <pdf-theme>${pdf.dir}/manual-cn-theme.yml</pdf-theme>
+                                <scripts>cjk</scripts>
+                                <toc-title>目录</toc-title>
+                                <version-label>版本</version-label>
+                                <figure-caption>图</figure-caption>
+                                <table-caption>表</table-caption>
+                                <note-caption>说明</note-caption>
+                                <tip-caption>提示</tip-caption>
+                                <important-caption>重要</important-caption>
+                                <warning-caption>警告</warning-caption>
+                                <caution-caption>注意</caution-caption>
                             </attributes>
                         </configuration>
                     </execution>
@@ -155,7 +186,9 @@
                             <sourceDocumentName>dbcli/README.adoc</sourceDocumentName>
                             <outputDirectory>${project.build.directory}/generated-docs-dbcli</outputDirectory>
                             <attributes>
-                                <icons>font</icons>
+                                <!-- 篇幅短：不分章起页，只加封面 -->
+                                <title-page></title-page>
+                                <toclevels>2</toclevels>
                             </attributes>
                         </configuration>
                     </execution>
@@ -170,7 +203,19 @@
                             <sourceDocumentName>dbcli/README-CN.adoc</sourceDocumentName>
                             <outputDirectory>${project.build.directory}/generated-docs-dbcli</outputDirectory>
                             <attributes>
-                                <icons>font</icons>
+                                <pdf-theme>${pdf.dir}/manual-cn-theme.yml</pdf-theme>
+                                <scripts>cjk</scripts>
+                                <toc-title>目录</toc-title>
+                                <version-label>版本</version-label>
+                                <figure-caption>图</figure-caption>
+                                <table-caption>表</table-caption>
+                                <note-caption>说明</note-caption>
+                                <tip-caption>提示</tip-caption>
+                                <important-caption>重要</important-caption>
+                                <warning-caption>警告</warning-caption>
+                                <caution-caption>注意</caution-caption>
+                                <title-page></title-page>
+                                <toclevels>2</toclevels>
                             </attributes>
                         </configuration>
                     </execution>

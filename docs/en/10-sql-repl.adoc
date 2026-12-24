@@ -132,7 +132,7 @@ task was accepted).
 
 `exec` accepts the same SQL as the PostgreSQL wire protocol, including:
 
-* **PL/SQL anonymous blocks** - `DO $$ ... $$`, bare `$$ ... $$` and unwrapped
+* **PL/SQL anonymous blocks** - `DO &#36;&#36; ... &#36;&#36;`, bare `&#36;&#36; ... &#36;&#36;` and unwrapped
   `DECLARE ... BEGIN ... END;` scripts, executed by the same engine the PG path uses;
 * **multi-statement scripts** - every statement is executed in order; if the last statement
   returns a result set, that result set is the one `fetch` pages through, otherwise the

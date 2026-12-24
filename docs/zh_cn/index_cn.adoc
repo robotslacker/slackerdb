@@ -1,5 +1,4 @@
-= SlackerDB（DuckDB PostgreSQL 代理）
-
+= SlackerDB 用户手册: DuckDB PostgreSQL 代理
 :doctype: book
 :lang: zh-CN
 :toc:
@@ -7,10 +6,7 @@
 :sectnums:
 :icons: font
 
-.RobotSlacker
-image::../images/robotslacker.jpg[RobotSlacker,220]
-
-本手册由 ``docs/zh_cn`` 下的章节文件组成，PDF 由 ``mvn -Ppdf -pl docs package`` 从本索引生成。
+// 章节文件都在 docs/zh_cn 下；PDF 用 mvn -Ppdf -pl docs package 生成，版式见 docs/src/main/resources/pdf。
 
 include::00-简介.adoc[]
 
