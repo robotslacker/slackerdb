@@ -44,7 +44,7 @@ NOTE: 安装器部署的集群是“每个节点直接读写”的方式，元�
 * **用户**：不要求 root。没有 root（或免密 sudo）时，注册服务等需要特权的命令会写入一个 root 脚本，安装结束时提示用户以 root 执行。
 * **集群部署**：
 ** 运行安装器的机器能用 SSH 登录每个节点：密码，或密钥（可带口令）。不检查主机指纹，请在可信的网络中使用。密码写在响应文件里时请用 `${env:变量名}`（`install.ssh.password`、`install.ssh.keyPassphrase`），保存的响应文件不含明文。
-** 所有节点的平台相同（同为 Linux x86-64、同为 Linux aarch64 或同为 Windows x86-64），安装包里要带这个平台的 payload（见 <<dbinstall-release>> 的 `--targets`）。
+** 所有节点的平台相同（同为 Linux x86-64、同为 Linux aarch64 或同为 Windows x86-64），安装包里要带这个平台的 payload（见 <<dbinstall-release-chapter>> 的 `--targets`）。
 ** Windows 节点：启用 OpenSSH Server（`sshd` 服务），用管理员账户登录；系统自带 `tar.exe`。Windows 防火墙缺省拒绝入站连接，请为 dbserver、dbproxy、dbdesk 的端口和组播放行。共享文件系统写 UNC 路径（`\\服务器\共享\目录`）：服务以 LocalSystem 运行，看不到映射的盘符，要允许各节点的计算机账户（`域\节点名$`）读写这个共享。
 ** 自行准备共享存储（S3 或兼容 S3 的对象存储，或各节点挂载在相同路径上的共享文件系统）和 DuckLake 元数据库（PostgreSQL 或 quack）。安装器只写配置，安装时会在每个节点上实际读写一次进行验证。
 ** 节点之间允许组播：dbproxy 通过组播发现后端。
